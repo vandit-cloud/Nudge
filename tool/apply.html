@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Nudge: your project</title>
+<style>
+/*STYLE*/
+  body { display: flex; flex-direction: column; height: 100vh; padding-bottom: 0 }
+  #code { flex: 1; min-height: 80px }
+  footer { display: flex; gap: 10px; align-items: center; padding: 16px 0 20px } footer p { margin: 0 }
+  #notes p { margin-bottom: 4px; overflow-wrap: anywhere }
+</style>
+</head>
+<body>
+<h1 id="title">Reading your project…</h1>
+<div id="notes"></div>
+<h2 id="files" hidden></h2>
+<pre id="code" class="code" tabindex="0" hidden></pre>
+<footer><button id="yes" class="main" hidden></button><button id="no">Cancel</button><p id="status" role="status"></p></footer>
+<script>
+// This page belongs to Nudge, not to the app being edited, so the app's scripts cannot press its buttons.
+const $ = (id) => document.getElementById(id)
+const action = new URLSearchParams(location.search).get('action') === 'rollback' ? 'rollback' : 'apply'
+const label = action === 'apply' ? 'Apply' : 'Roll back'
+// Tells the panel what happened. Nothing private is sent, because the app could listen.
+const tell = (data) => {
+  if (parent !== window) parent.postMessage({ nudge: true, ...data }, '*')
+  else if (data.close) window.close()
+}
+const call = async (route, body) => {
+  const response = await fetch(route + location.search, { method: 'POST', body: JSON.stringify(body) })
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.message)
+  return data
+}
+const line = (text) => Object.assign(document.createElement('div'), {
+  textContent: text || ' ', className: /^\+(?!\+\+)/.test(text) ? 'added' : /^-(?!--)/.test(text) ? 'removed' : '',
+})
+$('no').onclick = () => tell({ close: true })
+async function open() {
+  try {
+    const plan = await call('original/check', { action })
+    $('title').textContent = action === 'apply' ? 'Apply to your real project?' : 'Roll back your real project?'
+    $('notes').replaceChildren(...plan.notes.map((text) => Object.assign(document.createElement('p'), { textContent: text })))
+    $('files').textContent = `Exact changes in ${plan.files.length} file${plan.files.length > 1 ? 's' : ''}`
+    $('code').replaceChildren(...plan.diff.split('\n').map(line))
+    $('yes').textContent = label
+    $('files').hidden = $('code').hidden = $('yes').hidden = false
+    $('yes').onclick = async () => {
+      $('yes').disabled = true
+      try { tell({ close: true, applied: (await call('original/confirm', { action, token: plan.token })).message }) } catch (error) { stop(error) }
+    }
+  } catch (error) { stop(error) }
+}
+function stop(error) {
+  $('title').textContent = 'Nothing to confirm'
+  $('notes').textContent = error.message
+  $('files').hidden = $('code').hidden = $('yes').hidden = true
+  $('no').textContent = 'Close'
+}
+window.addEventListener('keydown', (event) => { if (event.key === 'Escape') tell({ close: true }) })
+tell({ ready: true })
+open()
+</script>
+</body>
+</html>

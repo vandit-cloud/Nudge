@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Connect an AI</title>
+<style>
+/*STYLE*/
+  form { display: grid; grid-template-columns: 1fr 220px; gap: 14px; margin: 16px 0 } form button { justify-self: start }
+  @media (max-width: 560px) { form { grid-template-columns: 1fr } }
+  ul { margin: 0; padding: 0; list-style: none } li { display: flex; gap: 12px; align-items: center; min-height: 48px; border-top: 1px solid var(--line) } li span { flex: 1 }
+  li b { display: block; font-weight: 600 } li small { color: var(--muted); font-size: 13px }
+  #status { padding: 10px 12px; border-radius: 6px; background: var(--mist) } #status:empty { display: none } #status.bad { background: #fce8ee; color: var(--bad) }
+</style>
+</head>
+<body>
+<h1>Connect an AI</h1>
+<p class="note">Paste an API key from the company you want to use. Claude Code works without one.</p>
+<form>
+  <label id="keyRow">API key <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key here"></label>
+  <label>Company <select id="provider"></select></label>
+  <label id="urlRow" hidden>Address <input id="url" type="url" placeholder="https://example.com/v1"></label>
+  <label id="nameRow" hidden>Name to show <input id="name" maxlength="40"></label>
+  <button class="main">Check and connect</button>
+</form>
+<p id="status" role="status"></p>
+<p class="note">When you send a change, your prompt and the code it needs go to the company you choose, and your account there is charged. The key is saved only on this computer, as plain text in a file in your home folder.</p>
+<h2>Connected</h2>
+<ul id="list"></ul>
+<script>
+const providers = /*PROVIDERS*/
+const $ = (id) => document.getElementById(id)
+const call = async (path, body) => {
+  const response = await fetch(path + location.search, body && { method: 'POST', body: JSON.stringify(body) })
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.message)
+  return data
+}
+const say = (text, bad = false) => { $('status').textContent = text; $('status').className = bad ? 'bad' : '' }
+$('provider').append(new Option('Choose…', ''), ...providers.map((p) => new Option(p.name, p.id)))
+
+function showFields() {
+  const p = providers.find((one) => one.id === $('provider').value)
+  $('urlRow').hidden = $('nameRow').hidden = !p?.custom
+}
+$('provider').onchange = showFields
+$('key').oninput = () => {
+  const p = providers.find((one) => one.starts && new RegExp(one.starts).test($('key').value.trim()))
+  if (p) { $('provider').value = p.id; say(`This looks like a key from ${p.name}.`) }
+  else if ($('key').value) say('Choose which company this key is from.')
+  showFields()
+}
+
+function show({ ais }) {
+  tell({ ais: true })
+  $('list').replaceChildren(...ais.map((ai) => {
+    const item = document.createElement('li')
+    const text = document.createElement('span')
+    const [name, about] = [document.createElement('b'), document.createElement('small')]
+    name.textContent = ai.name
+    about.textContent = ai.id === 'claude-code' ? 'Uses your own sign-in, no key needed' : `${ai.models.length} model${ai.models.length > 1 ? 's' : ''}`
+    text.append(name, about)
+    item.append(text)
+    if (ai.id !== 'claude-code') {
+      const remove = document.createElement('button')
+      remove.textContent = 'Remove'
+      remove.setAttribute('aria-label', `Remove ${ai.name}`)
+      remove.onclick = () => call('ais/remove', { id: ai.id }).then((data) => { show(data); say(`${ai.name} was removed and its key deleted.`) }, (error) => say(error.message, true))
+      item.append(remove)
+    }
+    return item
+  }))
+}
+
+document.querySelector('form').onsubmit = async (event) => {
+  event.preventDefault()
+  const button = document.querySelector('form button')
+  button.disabled = true
+  say('Checking the key…')
+  try {
+    const data = await call('ais/add', { provider: $('provider').value, key: $('key').value, baseUrl: $('url').value, name: $('name').value })
+    const added = data.ais.find((ai) => ai.id === data.selected.id)
+    $('key').value = ''
+    show(data)
+    say(`Connected to ${added.name}, with ${added.models.length} model${added.models.length > 1 ? 's' : ''}. Choose one in the Nudge panel.`)
+  } catch (error) { say(error.message, true) }
+  button.disabled = false
+}
+// Tells the panel what happened. Nothing private is sent, because the app could listen.
+const tell = (data) => {
+  if (parent !== window) parent.postMessage({ nudge: true, ...data }, '*')
+  else if (data.close) window.close()
+}
+window.addEventListener('keydown', (event) => { if (event.key === 'Escape') tell({ close: true }) })
+tell({ ready: true })
+call('ais').then(show, (error) => say(error.message, true))
+</script>
+</body>
+</html>

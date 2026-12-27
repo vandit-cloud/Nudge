@@ -1,0 +1,25 @@
+{
+  "name": "nudge",
+  "description": "Change your React app by clicking on it. Nudge writes the prompt.",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "author": "Vandit Doshi (https://github.com/vandit-cloud)",
+  "engines": { "node": ">=24" },
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "bin": {
+    "nudge": "start.js"
+  },
+  "scripts": {
+    "demo": "node start.js ../sample-app",
+    "test": "node --test --test-timeout=240000"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@babel/parser": "^8.1.9",
+    "magic-string": "^1.5.3"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

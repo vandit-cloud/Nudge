@@ -1,0 +1,11 @@
+node_modules
+dist
+.copies
+.env*
+.testdb
+next-env.d.ts
+.next
+*.tsbuildinfo
+patches
+backups
+history
