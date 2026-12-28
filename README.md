@@ -23,6 +23,8 @@ Make only these changes. Leave everything else as it is.
    where: src/ItemsTable.tsx:5 (column list, drawn at line 15) | apply to: this column
 ```
 
+**New here?** Follow the [setup guide](docs/SETUP.md). **Coming back?** See [what is new](CHANGELOG.md).
+
 ## Contents
 
 - [Before you use the beta](#before-you-use-the-beta)
@@ -65,7 +67,7 @@ Nudge comes as is, without any warranty. The [LICENSE](LICENSE) has the exact te
 - **Send to AI** with Claude Code or your own API key, or copy the prompt into any other tool.
 - **Review** the result and the code changes, then keep or undo them.
 - **Warning** when the AI changes a file outside your selection, or when a type check finds new problems anywhere in the project.
-- **Apply and roll back** on your real project, with the old files saved first.
+- **Apply and roll back** on your real project, with the old files saved first. **Recover** lists every applied change.
 
 ## Install
 
@@ -90,7 +92,7 @@ Try the sample shop:
 npm run demo
 ```
 
-Then use your own project:
+Then use your own project. The [setup guide](docs/SETUP.md) explains test settings, databases, signing in and what to do when something fails.
 
 ```sh
 node start.js "path/to/your-project"
