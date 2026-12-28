@@ -20,6 +20,10 @@ function Stock() {
 function Orders() {
   return <table aria-label="Orders"><tbody><tr><td>Order 1</td></tr><tr><td>Order 2</td></tr></tbody></table>
 }
+function Card({ title, value, href }: { title: string; value: number; href?: string }) {
+  const box = <div className="border p-4"><p>{title}</p><b>{value}</b></div>
+  return href ? <a href={href}>{box}</a> : box
+}
 export function App() {
   const [gone, setGone] = useState(false)
   useEffect(() => { (window as any).setGone = setGone }, [])
@@ -31,6 +35,7 @@ export function App() {
       <div id="left" className="border p-4"><h2>Left</h2>{!gone && <p id="note">Left note</p>}</div>
       <div id="right" className="border p-4"><h2>Right</h2><p id="other">Right note</p></div>
       <div id="bar" className="flex gap-3"><button>One</button><button>Two</button><button>Three</button></div>
+      <div id="cards" className="grid max-w-md grid-cols-3 gap-3"><Card title="Returned" value={4} href="/a" /><Card title="Wasted" value={0} href="/b" /><Card title="Plain" value={7} /></div>
       <ul>{['a', 'b'].map((x) => <li key={x}>Row {x}</li>)}</ul>
     </main>
   )
@@ -95,7 +100,7 @@ test('two tables swap by dragging one onto the other, and Undo puts them back', 
   assert.equal(await prompt(), `Make only these changes. Leave everything else as it is.
 
 1. Table "Stock" -> swap places -> with Table "Orders"
-   where: src/App.tsx:15 (uses Stock, written in src/App.tsx:3); Table "Orders" is at src/App.tsx:16 (uses Orders, written in src/App.tsx:7) | apply to: only here
+   where: src/App.tsx:19 (uses Stock, written in src/App.tsx:3); Table "Orders" is at src/App.tsx:20 (uses Orders, written in src/App.tsx:7) | apply to: only here
 
 After a move or delete, also remove a wrapper it left empty, and correct comments it made untrue.
 `)
@@ -182,7 +187,7 @@ test('several drags become the fewest moves with the same result', async () => {
   await drag(cell('Rice'), page.locator('main #left'), 0.5, 0.95)
   await drag(page.locator('main #right'), table('Stock'), 0.5, 0.1, true, 0.08) // its edge, not the text in it
   const ids = await page.locator('main > *').evaluateAll((all) => all.map((el) => el.id || el.getAttribute('aria-label') || el.tagName))
-  assert.deepEqual(ids, ['H1', 'Orders', 'left', 'right', 'Stock', 'bar', 'UL'])
+  assert.deepEqual(ids, ['H1', 'Orders', 'left', 'right', 'Stock', 'bar', 'cards', 'UL'])
   const text = await prompt()
   assert.equal(await listed(), 1, text)
   assert.match(text, /1\. Table "Stock" -> move -> after <div> with "Right"\n/)
@@ -200,6 +205,20 @@ test('several drags become the fewest moves with the same result', async () => {
   assert.deepEqual(await tables(), ['Orders', 'Stock'])
 })
 
+test('cards that are links move as a whole, only on this page', async () => {
+  const titles = () => texts('#cards p')
+  // Grabbed by the box inside the link, as people do.
+  await drag(page.locator('#cards a').first(), page.locator('#cards a').nth(1), 0.5, 0.5, true, 0.08)
+  assert.deepEqual(await titles(), ['Wasted', 'Returned', 'Plain'])
+  assert.equal(await page.locator('#cards > *').count(), 3)
+  assert.match(await prompt(), /Link "Returned" -> swap places -> with Link "Wasted"\n {3}where: src\/App\.tsx:24 \(uses Card, .*; Link "Wasted" is at src\/App\.tsx:24 \(uses Card, .* \| apply to: only here\n/)
+  await button('Undo').click()
+  await drag(page.locator('#cards a').first(), page.locator('#cards > div'), 0.5, 0.96, true, 0.08)
+  assert.equal(await page.locator('#cards > *').count(), 3) // a linked card and a plain one
+  assert.equal((await titles()).length, 3)
+  assert.match(await prompt(), /apply to: only here\n/)
+})
+
 test('React can change the page while something is moved to another place', async () => {
   await drag(page.locator('#note'), page.locator('#other'), 0.5, 0.95)
   assert.deepEqual(await texts('#right p'), ['Right note', 'Left note'])
@@ -215,7 +234,7 @@ test('moves survive a reload, and list rows say they come from a list', async ()
   await drag(cell('Rice'), table('Orders'), 0.5, 0.5)
   await drag(page.locator('li', { hasText: 'Row b' }), page.locator('li', { hasText: 'Row a' }), 0.5, 0.1)
   const before = await prompt()
-  assert.match(before, /2\. .*\n {3}where: src\/App\.tsx:20 \(this line draws both from a list, so change the order in the list\)/)
+  assert.match(before, /2\. .*\n {3}where: src\/App\.tsx:25 \(this line draws both from a list, so change the order in the list\)/)
   await open()
   await page.waitForFunction(() => document.querySelector('main table').getAttribute('aria-label') === 'Orders' && document.querySelector('main li').textContent === 'Row b')
   assert.equal(await prompt(), before)

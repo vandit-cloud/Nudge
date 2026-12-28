@@ -27,11 +27,13 @@ before(async () => {
   fs.cpSync(fileURLToPath(new URL('../../sample-app', import.meta.url)), source, {
     recursive: true, filter: (f) => !/node_modules|dist/.test(path.relative(source, f).split(path.sep).pop()),
   })
+  fs.writeFileSync(path.join(source, 'src/old.ts'), "export const old: number = 'a problem from before'\n")
   app = await start(source, { settingsFile, backups, histories, claude: [process.execPath, fileURLToPath(new URL('../fixtures/fake-claude.js', import.meta.url))] })
   browser = await chromium.launch({ channel: 'chrome' })
   page = await browser.newPage({ viewport: { width: 1200, height: 900 } })
   page.setDefaultTimeout(10_000)
   await page.goto(app.url)
+  await app.ready
 })
 after(async () => {
   await browser?.close()
@@ -82,6 +84,21 @@ test('changes outside the selection are pointed out, and undo removes everything
   assert.equal(fs.existsSync(path.join(app.copy, 'src/new.ts')), false)
 })
 
+test('code that a change breaks in another file is reported, and older problems are not', async () => {
+  await sendHeading('Types')
+  await page.getByText('Check the result').waitFor()
+  await page.getByText(/^Type check: \d+ new problems/).waitFor()
+  const text = await page.locator('#types').textContent()
+  assert.match(text, /src\/App\.tsx:\d+ TS\d+: .*onClick/)
+  assert.doesNotMatch(text, /old\.ts/)
+  const keep = await button('Keep').boundingBox()
+  const panel = await page.locator('#scroll').boundingBox()
+  assert.ok(keep.y + keep.height <= panel.y + panel.height, 'Keep and Undo stay in view')
+  await page.screenshot({ path: fileURLToPath(new URL('../../.copies/screenshot-types.png', import.meta.url)) })
+  await button('Undo').click()
+  await page.getByText('Click something to change it').waitFor()
+})
+
 test('connecting an AI by key, choosing a model and sending a change', async () => {
   const service = await startFakeService()
   try {
@@ -110,6 +127,8 @@ test('connecting an AI by key, choosing a model and sending a change', async () 
     await sendHeading('Anything')
     await page.getByText('This model cannot use tools').waitFor()
     await page.screenshot({ path: fileURLToPath(new URL('../../.copies/screenshot-picker.png', import.meta.url)) })
+    // Even if the choice is slow to arrive, Send must use it.
+    await page.route('**/ais/select*', async (route) => { await new Promise((r) => setTimeout(r, 800)); await route.continue() }, { times: 1 })
     await page.locator('#model').selectOption('new-coder')
     await button('Send to AI').click()
     await page.getByText('Check the result').waitFor()
@@ -126,6 +145,7 @@ test('keeping a result saves a patch and leaves the original alone', async () =>
   await page.getByText('Check the result').waitFor()
   assert.equal(await page.locator('#outside').isVisible(), false)
   assert.equal(await heading().textContent(), 'Our items')
+  await page.getByText('Type check: no new problems.').waitFor()
   await page.locator('#review summary').click()
   await page.screenshot({ path: fileURLToPath(new URL('../../.copies/screenshot-review.png', import.meta.url)) })
   assert.match(await page.locator('.added').first().textContent(), /Our items/)

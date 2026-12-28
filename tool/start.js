@@ -119,7 +119,8 @@ export async function start(projectPath, { env, prepare, label, model, claude, s
     const original = createOriginal({ source, id: `${name}-${id}`, ai, backups })
     const overlay = await serveOverlay(copy, { ai, settings, original, history, name })
     const app = await run(copy, overlay.url)
-    return { copy, url: app.url, stop: async () => { ai.stop(); overlay.close(); await app.stop(); release() } }
+    const ready = ai.learnProblems() // in the background; the first one can take a minute
+    return { copy, url: app.url, ready, stop: async () => { ai.stop(); overlay.close(); await app.stop(); release() } }
   } catch (error) {
     release()
     throw error

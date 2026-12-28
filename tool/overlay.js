@@ -74,7 +74,7 @@ ui.innerHTML = `
   #list s { color: var(--nudge-muted); text-decoration: none } #list em { color: var(--nudge-mark); font-style: normal; font-weight: 600 }
   #list i { display: inline-block; width: 11px; height: 11px; margin-right: 4px; border: 1px solid #2b1a2f40; border-radius: 3px; vertical-align: -1px }
   #list button { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0 }
-  #outside { padding: 9px 11px; border-radius: 6px; background: #fdf0d2; color: #6b4300 }
+  #outside, #types.bad { padding: 9px 11px; border-radius: 6px; background: #fdf0d2; color: #6b4300 } #types { color: var(--nudge-muted); white-space: pre-line }
   #review .row { margin: 12px 0 10px }
   summary { cursor: pointer }
   #diff { max-height: 210px; margin: 8px 0; padding: 8px 0; overflow: auto; border: 1px solid var(--nudge-line); border-radius: 6px }
@@ -117,6 +117,7 @@ ui.innerHTML = `
     <div id="review" hidden>
       <p id="message"></p>
       <p id="outside" hidden></p>
+      <p id="types" role="status"></p>
       <details><summary id="files"></summary><pre id="diff"></pre></details>
       <div class="row"><button id="keep" class="button main">Keep</button><button id="reject" class="button">Undo</button></div>
     </div>
@@ -224,11 +225,13 @@ function describe(el, exact = false) {
   }
   if (isCell(el)) return `${tableName(el.closest('table'))} -> ${quoted('merged cell', originalText(el))}`
   const text = el.children.length ? '' : originalText(el)
+  // A card that is a link holds many texts; run together they make no sense.
+  const words = el.children.length && !exact ? wordsIn(el) : originalText(el)
   const label = el.getAttribute('aria-label')
   switch (el.tagName) {
     case 'TABLE': return tableName(el)
-    case 'BUTTON': return quoted('Button', label ?? originalText(el))
-    case 'A': return quoted('Link', label ?? originalText(el))
+    case 'BUTTON': return quoted('Button', label ?? words)
+    case 'A': return quoted('Link', label ?? words)
     case 'IMG': return quoted('Image', el.alt)
     case 'SELECT': return quoted('Dropdown', label ?? el.labels?.[0]?.textContent ?? el.name)
     case 'TEXTAREA':
@@ -550,10 +553,19 @@ function move(els, other, side) {
 }
 
 const inPageOrder = (els) => [...els].sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
-/** What really moves: columns inside one table, otherwise whole tables and elements, never one inside another. */
-function movable(els, table) {
+const PART = 'button, a, label, select, svg'
+/**
+ * What really moves: columns inside one table, otherwise whole tables and elements, never one inside
+ * another. Something inside a link or button takes all of it along, unless it stays in there: a card
+ * is often one big link. others: what it moves beside.
+ */
+function movable(els, table, others = els) {
   if (els.every((el) => isColumn(el) && el.closest('table') === table)) return inPageOrder(els)
-  const whole = [...new Set(els.map((el) => (isCell(el) ? el.closest('table') : el)))]
+  const lift = (el) => {
+    const part = el.closest(PART)
+    return part?.matches(LABELLED) && !others.every((other) => part.contains(other)) ? part : el
+  }
+  const whole = [...new Set(els.map((el) => (isCell(el) ? el.closest('table') : lift(el))))]
   return inPageOrder(whole.filter((el) => !whole.some((o) => o !== el && o.contains(el))))
 }
 const sharedTable = (els) => (els.every(isColumn) && new Set(els.map((el) => el.closest('table'))).size === 1 ? els[0].closest('table') : null)
@@ -582,7 +594,7 @@ function dropAt(x, y) {
   if (!hit || hit === host) return null
   let other = hit.closest(LABELLED)
   if (!other) return null
-  const els = movable(picked, other.closest('table'))
+  const els = movable(picked, other.closest('table'), [other])
   const inside = (el) => els.some((one) => one.contains(el))
   if (isColumn(els[0])) {
     const cell = other.closest('td, th')
@@ -594,7 +606,7 @@ function dropAt(x, y) {
     const holds = (el) => els.some((one) => el.contains(one))
     const table = other.closest('table')
     if (table && !holds(table)) other = table
-    const part = other.closest('button, a, label, select, svg')
+    const part = other.closest(PART)
     if (part && !holds(part)) other = part
     if (holds(other)) {
       // The gap between elements: the nearest one counts.
@@ -795,7 +807,9 @@ function placeOf(change) {
   const [from, to] = [slot(el), slot(other)]
   const where = from.text === to.text && from.exact === to.exact ? `${from.text} (this line draws both from a list, so change the order in the list)` : `${from.text}; ${besideName(el, other)} is at ${to.text}`
   const uses = project.uses[from.inside]
-  const scope = isColumn(el) ? scopeText(el) : uses > 1 ? `all ${uses} places that use ${from.inside}, because the order is written there` : 'only here'
+  const scope = isColumn(el) ? scopeText(el) : !(uses > 1) ? 'only here'
+    : from.inside === to.inside ? `all ${uses} places that use ${from.inside}, because the order is written there`
+      : `only here. ${from.inside} is used in ${uses} places, and the others must stay the same`
   return { where, scope, files: [...new Set([...filesIn(from.text), ...filesIn(to.text)])] }
 }
 
@@ -1417,7 +1431,27 @@ function showDiff(box, diff) {
   }))
 }
 
+/** What the type check says about this result. Asks again until it is finished. */
+function showTypes() {
+  const { status, problems = [], unsure } = job.types ?? { status: 'none' }
+  const count = `${problems.length}${unsure ? '' : ' new'} problem${problems.length === 1 ? '' : 's'}`
+  $('types').classList.toggle('bad', problems.length > 0)
+  $('types').textContent = status === 'running' ? 'Type check: looking for code this change may have broken…'
+    : status === 'none' ? 'Type check: not possible for this project. Check the code yourself.'
+      : !problems.length ? 'Type check: no new problems.'
+        : [`Type check: ${count}. ${unsure ? 'Some may have been there before.' : 'This change probably broke something, so think before keeping it.'}`,
+          ...problems.slice(0, 3).map(({ file, line: at, text }) => `${file}:${at} ${text.length > 70 ? `${text.slice(0, 69)}…` : text}`), ...(problems.length > 3 ? [`and ${problems.length - 3} more`] : [])].join('\n')
+  if (status !== 'running') return
+  setTimeout(async () => {
+    const next = await server('job').catch(() => job)
+    if (job.status !== 'review' || next.status !== 'review') return
+    job.types = next.types
+    showTypes()
+  }, 700)
+}
+
 function showReview() {
+  showTypes()
   $('message').textContent = job.message
   $('outside').hidden = !job.outside.length
   $('outside').textContent = `Also changed files you did not select: ${job.outside.join(', ')}. Look at these before keeping.`
@@ -1450,16 +1484,19 @@ async function follow() {
 const attempt = (action) => async () => {
   try { await action() } catch { $('status').textContent = 'Nudge is not answering. Is it still running?' }
 }
+let choosing = Promise.resolve() // Send waits for this, or it could still go to the AI chosen before
+const choose = (choice) => { choosing = attempt(async () => showAis(await server('ais/select', choice)))() }
 $('send').onclick = attempt(async () => {
   finishTyping()
+  await choosing
   const prompt = buildPrompt()
   const files = [...new Set(changes.flatMap(({ said }) => said.files))]
   sent = true
   setJob(await server('send', { prompt, files }))
   await follow()
 })
-$('ai').onchange = attempt(async () => showAis(await server('ais/select', { id: $('ai').value })))
-$('model').onchange = attempt(async () => showAis(await server('ais/select', { id: $('ai').value, model: $('model').value })))
+$('ai').onchange = () => choose({ id: $('ai').value })
+$('model').onchange = () => choose({ id: $('ai').value, model: $('model').value })
 // Coming back from another window that changed the choice.
 const loadAis = () => server('ais').then(showAis).catch(() => {})
 window.addEventListener('focus', loadAis)

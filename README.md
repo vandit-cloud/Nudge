@@ -64,7 +64,7 @@ Nudge comes as is, without any warranty. The [LICENSE](LICENSE) has the exact te
 - **Live preview** of sizes, colours, text, hiding and deleting before any code changes.
 - **Send to AI** with Claude Code or your own API key, or copy the prompt into any other tool.
 - **Review** the result and the code changes, then keep or undo them.
-- **Warning** when the AI changes a file outside your selection.
+- **Warning** when the AI changes a file outside your selection, or when a type check finds new problems anywhere in the project.
 - **Apply and roll back** on your real project, with the old files saved first.
 
 ## Install
@@ -133,7 +133,7 @@ Each change appears in the panel as one short line. Remove any you do not want, 
 
 ### 3. Check the result
 
-The page reloads with the real change. Open **Code changes** to see every line. **Keep** accepts it in the copy, and **Undo** puts the files back.
+The page reloads with the real change. A type check looks for code the change may have broken elsewhere, and lists only new problems. Open **Code changes** to see every line. **Keep** accepts it in the copy, and **Undo** puts the files back.
 
 ![The finished change with its code](docs/review.png)
 
@@ -210,7 +210,7 @@ Nudge keeps its files in its own folder: working copies in `.copies`, kept chang
 - A described look has no live preview. You see it after the AI has made it.
 - Each start makes a fresh copy. Apply what you want before closing; anything else stays only as a file in `patches`.
 - Two different components with the same name are counted together.
-- There is no automatic type check after an AI change. Check the page and the code yourself.
+- The type check needs a TypeScript project, and finds broken code, not a wrong look. Check the page and the code yourself too. The first check in a large project can take a minute; you can keep a change without waiting for it.
 - Rolling back does not undo database changes.
 - One session per project at a time.
 - In Next.js, the panel may not appear on a "page not found" screen.
@@ -230,6 +230,7 @@ The tests need Chrome. They use stand-ins, so they need no AI and no keys.
 | `tool/labels.js` | Adds the file and line to every element |
 | `tool/overlay.js` | Selection, menus, preview and prompts |
 | `tool/ai.js` | Runs the AI in the copy, then waits for your review |
+| `tool/type-check.js` | Finds problems that a change added |
 | `tool/providers.js` | Connections to the AI companies |
 | `tool/history.js` | Keeps every prompt, answer and decision |
 | `tool/original.js` | Apply and roll back: the only code that writes to your real project |

@@ -20,6 +20,10 @@ if (!args.includes('--restricted') || args[args.indexOf('--tools') + 1] !== 'Rea
   replace('src/Button.tsx', 'px-4', 'px-6')
   fs.writeFileSync('src/new.ts', 'export {}\n')
   answer({ result: 'Changed the heading.' })
+} else if (prompt.includes('"Types"')) {
+  replace('src/App.tsx', 'Shop items', 'Types')
+  replace('src/Button.tsx', /onClick\?:/, 'onPress:')
+  answer({ result: 'Changed the heading.' })
 } else {
   replace('src/App.tsx', 'Shop items', 'Our items')
   answer({ result: 'Changed the heading to Our items.' })

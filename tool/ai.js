@@ -7,6 +7,7 @@ import { createFileTools } from './file-tools.js'
 import { createHistory } from './history.js'
 import { runProvider } from './providers.js'
 import { isProtected } from './secrets.js'
+import { newProblems, startTypeCheck } from './type-check.js'
 
 const PATCHES = fileURLToPath(new URL('../patches/', import.meta.url))
 const TIME_LIMIT = 5 * 60_000
@@ -14,6 +15,7 @@ const TIME_LIMIT = 5 * 60_000
 const RULES = `You are making small visual changes that a developer chose by clicking on their running app.
 - Make only the listed changes. Do not tidy, rename, reformat or improve anything else.
 - "where" gives the file and line. Start there. Edit another file only if the change cannot work without it.
+- Read only the files named in the changes, unless a change depends on another file. Then open that file and do not guess: for example to see what a component accepts, where a style, variable or list comes from, what else uses something you delete, or a page the request mentions. Say in your answer which other files you opened and why.
 - "apply to: only this one" means other uses of a shared component must look the same as before.
 - Sizes are exact. Write them the way the surrounding code writes sizes.
 - project colour "x" is a colour this project already names. Use that name, for example bg-x, text-x or border-x with Tailwind, not its value.
@@ -53,6 +55,8 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
   let record = () => {} // adds to this run's entry in the history
   let finished = Promise.resolve() // settles when it has really ended
   let patchFile = null
+  let checking = null // the type check now running, or the last one
+  let known = null // problems the code already had, or null while that is not known
   const keptFiles = new Set()
 
   function prepare() {
@@ -65,6 +69,26 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     git('tag', 'start')
     const time = new Date().toISOString().slice(0, 19).replaceAll(':', '-')
     patchFile = path.join(PATCHES, `${path.basename(copy)}-${time}.patch`)
+  }
+
+  /** Notes the problems the code has before any change, so only new ones are reported later. */
+  function learnProblems() {
+    known = null
+    const mine = checking = startTypeCheck(copy)
+    return mine.done.then((problems) => { if (checking === mine) known = problems })
+  }
+
+  /** Checks a result while the user looks at it. It never holds up Keep or Undo. */
+  function checkResult() {
+    const mine = job
+    const add = record
+    mine.types = { status: 'running' }
+    checking = startTypeCheck(copy)
+    checking.done.then((problems) => {
+      // unsure: these may have been there before.
+      mine.types = problems ? { status: 'done', problems: newProblems(known ?? [], problems), unsure: known === null } : { status: 'none' }
+      add({ types: mine.types })
+    })
   }
 
   function runAi(prompt, signal) {
@@ -97,9 +121,11 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
         diff: git('diff', '--cached'),
       }
       record({ status: 'review', message, files, diff: job.diff, seconds: seconds() })
+      checkResult()
     } catch (error) {
       const message = stopping.signal.aborted ? stopping.signal.reason.message : error.message
       if (patchFile) restore()
+      if (!known) learnProblems()
       job = { status: 'failed', message }
       record({ status: stopping.signal.aborted ? 'stopped' : 'failed', message, seconds: seconds() })
     }
@@ -107,6 +133,7 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
 
   function send(prompt, selectedFiles) {
     if (job.status === 'running' || job.status === 'review') throw new Error('Finish the current change first.')
+    checking?.stop() // it must not read files while the AI changes them
     const { ai, model } = settings.current()
     job = { status: 'running', ai: `${ai.name}, ${ai.models.find((m) => m.id === model)?.label ?? model}` }
     record = history.add({ kind: 'sent', ai: job.ai, prompt, status: 'running' })
@@ -127,13 +154,19 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     for (const file of job.files) keptFiles.add(file)
     fs.mkdirSync(PATCHES, { recursive: true })
     fs.writeFileSync(patchFile, git('diff', '--binary', 'start', 'HEAD', '--', ...keptFiles))
+    // What this result was found to have is what the code has from now on.
+    const mine = checking
+    known = null
+    mine.done.then((problems) => { if (checking === mine) known = problems })
     job = { status: 'idle', message: 'Kept in the copy.' }
     record({ status: 'kept' })
   }
 
   function undo() {
     if (job.status !== 'review') throw new Error('There is nothing to undo.')
+    checking.stop()
     restore()
+    if (!known) learnProblems()
     job = { status: 'idle', message: 'Undone. The files are back as they were.' }
     record({ status: 'undone' })
   }
@@ -150,5 +183,5 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     return text.includes('\n@@') ? text.slice(text.indexOf('\n@@') + 1) : text
   }
 
-  return { get job() { return job }, send, cancel, keep, undo, kept, difference, stop: () => stopping?.abort(new Error('The tool was closed.')) }
+  return { get job() { return job }, send, cancel, keep, undo, kept, difference, learnProblems, stop: () => { checking?.stop(); stopping?.abort(new Error('The tool was closed.')) } }
 }
