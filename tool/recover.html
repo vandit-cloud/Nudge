@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Nudge: recover</title>
+<style>
+/*STYLE*/
+  article { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; border-top: 1px solid #ddd5e1 }
+  article > div { flex: 1; min-width: 0 } article p { margin: 2px 0 0; overflow-wrap: anywhere } article button { flex: none }
+</style>
+</head>
+<body>
+<h1>Recover</h1>
+<p id="intro">Reading your changes…</p>
+<main></main>
+<script>
+// This page belongs to Nudge, not to the app being edited. It also works in a window of its own,
+// so changes can be rolled back when the app itself no longer opens.
+const make = (tag, props, ...inside) => {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...inside)
+  return node
+}
+const tell = (data) => {
+  if (parent !== window) parent.postMessage({ nudge: true, ...data }, '*')
+}
+const when = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+
+async function load() {
+  try {
+    const response = await fetch(`applies.json${location.search}`)
+    if (!response.ok) throw new Error()
+    const { project, applies } = await response.json()
+    const open = applies.filter(({ status }) => status === 'applied')
+    document.getElementById('intro').textContent = !applies.length
+      ? `Nothing has been applied to ${project} yet, so there is nothing to roll back.`
+      : `Every change applied to ${project}, newest first. You see the exact lines before anything is written.`
+    document.querySelector('main').replaceChildren(...applies.map((apply) => {
+      const next = apply === open[0]
+      const state = apply.status === 'rolled back' ? 'Rolled back.' : apply.status === 'failed' ? 'Did not finish, so the files were put back.'
+        : next ? 'In your project now.' : 'In your project now. Roll back the newer ones first.'
+      const row = make('article', {}, make('div', {},
+        make('strong', { textContent: when(apply.time) }), make('p', { textContent: apply.files.join(', ') }), make('p', { textContent: state })))
+      if (next) {
+        const address = new URL(`apply${location.search}`, location.href)
+        address.searchParams.set('action', 'rollback')
+        row.append(make('button', { className: 'main', textContent: 'Roll back…', onclick: () => { location.href = address.href } }))
+      }
+      return row
+    }))
+  } catch {
+    document.getElementById('intro').textContent = 'Nudge is not answering. Is it still running?'
+  }
+}
+window.addEventListener('keydown', (event) => { if (event.key === 'Escape') tell({ close: true }) })
+if (parent !== window) document.querySelector('h1').hidden = true // the dialog already says it
+tell({ ready: true })
+load()
+window.addEventListener('focus', load)
+</script>
+</body>
+</html>

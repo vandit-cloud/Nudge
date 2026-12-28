@@ -49,12 +49,16 @@ async function open() {
     $('files').hidden = $('code').hidden = $('yes').hidden = false
     $('yes').onclick = async () => {
       $('yes').disabled = true
-      try { tell({ close: true, applied: (await call('original/confirm', { action, token: plan.token })).message }) } catch (error) { stop(error) }
+      try {
+        const { message } = await call('original/confirm', { action, token: plan.token })
+        tell({ close: true, applied: message })
+        stop({ message }, 'Done') // seen only in a window of its own
+      } catch (error) { stop(error) }
     }
   } catch (error) { stop(error) }
 }
-function stop(error) {
-  $('title').textContent = 'Nothing to confirm'
+function stop(error, title = 'Nothing to confirm') {
+  $('title').textContent = title
   $('notes').textContent = error.message
   $('files').hidden = $('code').hidden = $('yes').hidden = true
   $('no').textContent = 'Close'

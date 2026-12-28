@@ -86,7 +86,10 @@ ui.innerHTML = `
   summary { cursor: pointer }
   #diff { max-height: 210px; margin: 8px 0; padding: 8px 0; overflow: auto; border: 1px solid var(--nudge-line); border-radius: 6px }
   #diff div { width: max-content; min-width: 100%; padding: 0 10px; white-space: pre; font: 11.5px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace } .added { background: #e3f4ee; color: var(--nudge-good) } .removed { background: #fce8ee; color: var(--nudge-bad) }
-  #original { margin: 4px -14px 0; padding: 12px 14px; background: var(--nudge-mist) } #original p { margin: 0 0 8px } #original .button + p { margin-top: 12px }
+  /* Messages that can be closed */
+  .note { display: flex; gap: 6px; align-items: flex-start } .note > :first-child { flex: 1; min-width: 0 }
+  .close { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--nudge-muted) } .close:hover { background: var(--nudge-mist); color: var(--nudge-ink) } :empty + .close { display: none }
+  #original { margin: 4px -14px 0; padding: 12px 14px; background: var(--nudge-mist) } #original p { margin: 0 0 8px } #apply:not([hidden]) + #applied { margin-top: 12px }
   #status:not(:empty) { margin-top: 4px }
 
   #ask { flex: none; padding: 11px 14px 12px; border-top: 1px solid var(--nudge-line) }
@@ -114,7 +117,7 @@ ui.innerHTML = `
   </header>
   <div id="scroll">
     <div class="row"><strong id="title"></strong><button id="undo" class="plain">Undo</button></div>
-    <div id="working" hidden><b></b><small></small></div>
+    <div id="working" class="note" hidden><div><b></b><small></small></div><button class="close" aria-label="Close this message">${CROSS}</button></div>
     <ul id="help">
       <li><b>Drag</b><span>Move it, or swap it with another</span></li>
       <li><b>Drag an edge</b><span>Resize it</span></li>
@@ -126,14 +129,14 @@ ui.innerHTML = `
     <div id="review" hidden>
       <p id="message"></p>
       <p id="outside" hidden></p>
-      <p id="types" role="status"></p>
+      <div class="note"><p id="types" role="status"></p><button class="close" aria-label="Close this message">${CROSS}</button></div>
       <details><summary id="files"></summary><pre id="diff"></pre></details>
       <div class="row"><button id="keep" class="button main">Keep</button><button id="reject" class="button">Undo</button></div>
     </div>
-    <p id="status" role="status"></p>
+    <div class="note"><p id="status" role="status"></p><button class="close" aria-label="Close this message">${CROSS}</button></div>
     <div id="original" hidden>
       <p id="waiting"></p><button id="apply" class="button">Apply to project…</button>
-      <p id="last"></p><button id="rollback" class="button">Roll back…</button>
+      <div id="applied"><div class="note"><p id="last"></p><button class="close" aria-label="Close this message">${CROSS}</button></div><button id="rollback" class="button">Roll back…</button></div>
     </div>
   </div>
   <div id="ask">
@@ -143,7 +146,7 @@ ui.innerHTML = `
     </div>
     <div id="actions"><button id="send" class="button main">Send to AI</button><button id="stop" class="button" hidden>Stop</button><button id="copy" class="button">Copy prompt</button></div>
   </div>
-  <nav id="more" aria-label="More"><button id="history" class="plain">History</button><button id="add" class="plain">Add AI</button></nav>
+  <nav id="more" aria-label="More"><button id="history" class="plain">History</button><button id="recover" class="plain" title="Roll back changes in your real project">Recover</button><button id="add" class="plain">Add AI</button></nav>
 </section>
 <dialog id="sheet" aria-labelledby="sheetTitle">
   <header><strong id="sheetTitle"></strong><button id="closeSheet" aria-label="Close">${CROSS}</button></header>
@@ -945,7 +948,9 @@ function render() {
   $('help').hidden = busy || review || changes.length > 0 || !editing
   $('stop').hidden = !busy
   $('ask').hidden = review
-  $('original').hidden = busy || review || !(real?.waiting.length || real?.last)
+  const noteClosed = Boolean(real?.last) && closed.has(`applied ${real.last.time}`)
+  $('applied').hidden = !real?.last || noteClosed
+  $('original').hidden = busy || review || !(real?.waiting.length || (real?.last && !noteClosed))
   $('review').hidden = !review
   $('picker').hidden = busy || review || !connected
   $('copy').disabled = $('send').disabled = !changes.length
@@ -1409,6 +1414,7 @@ window.addEventListener('message', (event) => {
 $('history').onclick = () => openSheet('history', 'History')
 $('add').onclick = () => openSheet('settings', 'AI connections')
 $('apply').onclick = () => openSheet('apply', 'Your project', { action: 'apply' })
+$('recover').onclick = () => openSheet('recover', 'Recover')
 $('rollback').onclick = () => openSheet('apply', 'Your project', { action: 'rollback' })
 
 // ---------- Send to AI ----------
@@ -1440,26 +1446,37 @@ function showDiff(box, diff) {
   }))
 }
 
+// Messages the user closed stay closed, also after a reload. The next one is shown again.
+const closed = new Set(store.get('closed') ?? [])
+const close = (name) => { closed.add(name); store.set('closed', [...closed]) }
+$('working').querySelector('.close').onclick = () => { close(`working ${(job.types ?? job).started}`); showWorking(); placePanel() }
+$('types').nextElementSibling.onclick = () => { close(`types ${job.types?.started}`); $('types').textContent = ''; $('types').className = ''; placePanel() }
+$('status').nextElementSibling.onclick = () => { $('status').textContent = ''; placePanel() }
+$('last').nextElementSibling.onclick = () => { close(`applied ${real.last.time}`); render() }
+
 /** The moving bar and a line about it, for anything worth waiting for. */
 function showWorking() {
   const checking = job.status === 'review' && job.types?.status === 'running'
   const working = checking || job.status === 'running'
   $('panel').classList.toggle('busy', working)
-  $('bar').hidden = $('working').hidden = !working
+  $('bar').hidden = !working
+  $('working').hidden = !working || closed.has(`working ${(job.types ?? job).started}`)
   $('keep').textContent = checking ? 'Keep without waiting' : 'Keep'
   $('keep').classList.toggle('main', !checking)
   if (!working) return
   const { started, last } = checking ? job.types : job
   const seconds = (n) => `${n} second${n === 1 ? '' : 's'}`
-  $('working').children[0].textContent = checking ? 'Please wait: checking the code…' : 'Please wait: the AI is working…'
-  $('working').children[1].textContent = `${seconds(Math.max(0, Math.round((Date.now() - started) / 1000)))} so far. ${!checking ? 'The page reloads when it is done.'
+  const [title, detail] = $('working').firstElementChild.children
+  title.textContent = checking ? 'Please wait: checking the code…' : 'Please wait: the AI is working…'
+  detail.textContent = `${seconds(Math.max(0, Math.round((Date.now() - started) / 1000)))} so far. ${!checking ? 'The page reloads when it is done.'
     : `Looking for anything this change broke. ${last ? `The last check took ${seconds(last)}.` : 'The first check can take a minute.'}`}`
 }
 setInterval(showWorking, 1000)
 
 /** What the type check says about this result. Asks again until it is finished. */
 function showTypes() {
-  const { status, problems = [], unsure } = job.types ?? { status: 'none' }
+  const { status, problems = [], unsure, started } = job.types ?? { status: 'none' }
+  if (closed.has(`types ${started}`)) return
   const count = `${problems.length}${unsure ? '' : ' new'} problem${problems.length === 1 ? '' : 's'}`
   showWorking()
   $('types').classList.toggle('bad', problems.length > 0)
@@ -1547,7 +1564,6 @@ async function loadProject(message) {
   $('waiting').textContent = `Kept changes in ${files(waiting)}, not in your real project yet.`
   $('waiting').hidden = $('apply').hidden = !waiting.length
   $('last').textContent = last ? `Applied to your real project ${new Date(last.time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}: ${files(last.files)}${last.committed ? ', now committed' : ''}.` : ''
-  $('last').hidden = $('rollback').hidden = !last
   const text = message ?? $('status').textContent // read now, as another refresh may have written it
   render()
   $('status').textContent = text

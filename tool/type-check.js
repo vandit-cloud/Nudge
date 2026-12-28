@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 const TIME_LIMIT = 3 * 60_000
@@ -16,14 +17,15 @@ function findTypes(copy) {
 
 /**
  * Runs the project's type check in the copy. It writes only its own memory file, inside node_modules,
- * which makes later checks much faster. done gives the problems found, or null if it could not run.
+ * which makes later checks much faster. gentle: lets the app go first. done gives the problems found, or null if it could not run.
  */
-export function startTypeCheck(copy) {
+export function startTypeCheck(copy, { gentle = false } = {}) {
   const types = findTypes(copy)
   if (!types) return { done: Promise.resolve(null), stop() {} }
   const child = spawn(process.execPath, [
     types.command, '--noEmit', '--pretty', 'false', '--incremental', '--tsBuildInfoFile', 'node_modules/.nudge-types.tsbuildinfo', '-p', types.config,
   ], { cwd: copy, windowsHide: true })
+  if (gentle) try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* it only takes longer */ }
   let output = ''
   let stopped = false
   const stop = () => { stopped = true; child.kill() }

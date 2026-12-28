@@ -95,9 +95,9 @@ async function install(dir) {
 /**
  * env: settings file for the copy. prepare(copy): extra steps before the app starts, such as a test database.
  * label: keeps a second, separate copy of the same project. model: a Claude Code model
- * to start with. settingsFile, backups, histories and claude: replaced by tests.
+ * to start with. settingsFile, backups, histories, claude and quiet: replaced by tests.
  */
-export async function start(projectPath, { env, prepare, label, model, claude, settingsFile, backups, histories = HISTORY } = {}) {
+export async function start(projectPath, { env, prepare, label, model, claude, settingsFile, backups, histories = HISTORY, quiet } = {}) {
   const source = path.resolve(projectPath)
   if (!existsSync(path.join(source, 'package.json'))) throw new Error(`No package.json in ${source}`)
   const { dependencies, devDependencies } = JSON.parse(await fs.readFile(path.join(source, 'package.json'), 'utf8'))
@@ -115,12 +115,11 @@ export async function start(projectPath, { env, prepare, label, model, claude, s
     await prepare?.(copy)
     const name = path.basename(source)
     const history = createHistory(path.join(histories, `${name}-${id}.json`))
-    const ai = createAi(copy, { settings, claude, history })
+    const ai = createAi(copy, { settings, claude, history, quiet })
     const original = createOriginal({ source, id: `${name}-${id}`, ai, backups })
     const overlay = await serveOverlay(copy, { ai, settings, original, history, name })
     const app = await run(copy, overlay.url)
-    const ready = ai.learnProblems() // in the background; the first one can take a minute
-    return { copy, url: app.url, ready, stop: async () => { ai.stop(); overlay.close(); await app.stop(); release() } }
+    return { copy, url: app.url, recover: overlay.url.replace('overlay.js', 'recover'), ready: ai.ready, stop: async () => { ai.stop(); overlay.close(); await app.stop(); release() } }
   } catch (error) {
     release()
     throw error
@@ -132,8 +131,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   try {
     const { values, positionals } = parseArgs({ options: { env: { type: 'string' }, model: { type: 'string' } }, allowPositionals: true })
     if (!positionals[0]) throw new Error('Usage: nudge <path to a React project> [--env <settings file for the copy>] [--model <sonnet, opus or haiku>]')
-    const { url, copy } = await start(positionals[0], values)
-    console.log(`\nOpen ${url}\nWorking copy: ${copy}\nYour original project changes only if you press Apply to project and confirm. Press Ctrl+C to stop.`)
+    const { url, copy, recover } = await start(positionals[0], values)
+    console.log(`\nOpen ${url}\nWorking copy: ${copy}\nYour original project changes only if you press Apply to project and confirm. If a change stops your app from opening, roll it back here: ${recover}\nPress Ctrl+C to stop.`)
   } catch (error) {
     console.error(error.message)
     process.exit(1)

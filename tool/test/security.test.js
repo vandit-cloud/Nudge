@@ -18,7 +18,7 @@ before(async () => {
   server = await serveOverlay(root, {
     ai: { job: { status: 'idle' }, keep: note('keep') },
     settings: { list: () => ({ ais: [] }), select: note('select'), add: note('add'), remove: note('remove') },
-    original: { check: note('check'), confirm: note('confirm'), summary: () => ({}) },
+    original: { check: note('check'), confirm: note('confirm'), summary: () => ({}), applies: () => [] },
     history: { list: () => [{ prompt: 'private words' }], add: () => {} },
     name: 'x',
   })
@@ -39,12 +39,13 @@ test('scripts in the edited app cannot apply, connect an AI or read the history'
     assert.equal((await ask(route, { origin: own })).status, 200, `${route} from Nudge's own page`)
   }
   assert.equal((await ask('history.json', { origin: APP, method: 'GET' })).status, 403)
+  assert.equal((await ask('applies.json', { origin: APP, method: 'GET' })).status, 403)
   assert.equal((await ask('history.json', { method: 'GET', site: 'same-origin' })).status, 200)
   assert.equal((await ask('keep', { origin: APP })).status, 200) // the copy only
 })
 
 test('Nudge’s own pages can be framed by a local app only, and their contents are not shared with it', async () => {
-  for (const page of ['settings', 'history', 'apply']) {
+  for (const page of ['settings', 'history', 'apply', 'recover']) {
     const response = await ask(page, { method: 'GET', origin: APP })
     assert.equal(response.status, 200, page)
     assert.equal(response.headers.get('access-control-allow-origin'), null)

@@ -90,8 +90,9 @@ export async function serveOverlay(root, { ai, settings, original, history, name
     '/settings': (await page('./settings.html')).replace('/*PROVIDERS*/', () => providerList),
     '/history': await page('./history.html'),
     '/apply': await page('./apply.html'),
+    '/recover': await page('./recover.html'),
   }
-  const ownPagesOnly = new Set(['/original/check', '/original/confirm', '/ais/add', '/ais/remove', '/history.json'])
+  const ownPagesOnly = new Set(['/original/check', '/original/confirm', '/ais/add', '/ais/remove', '/history.json', '/applies.json'])
   const key = randomBytes(16).toString('hex')
   const actions = {
     '/send': async (req) => {
@@ -136,10 +137,11 @@ export async function serveOverlay(root, { ai, settings, original, history, name
       } else if (req.method !== 'GET') res.writeHead(405).end()
       else if (url.pathname === '/overlay.js') {
         res.setHeader('Content-Type', 'text/javascript').end(overlay)
-      } else if (url.pathname === '/project.json') json(await projectInfo(root))
+      } else if (url.pathname === '/project.json') { ai.pageOpened(); json(await projectInfo(root)) }
       else if (url.pathname === '/job') json(ai.job)
       else if (url.pathname === '/original') json(original.summary())
       else if (url.pathname === '/ais') json(settings.list())
+      else if (url.pathname === '/applies.json') json({ project: name, applies: original.applies() })
       else if (url.pathname === '/history.json') json({ project: name, entries: history.list() })
       else res.writeHead(404).end()
     } catch (error) {

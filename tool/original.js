@@ -76,6 +76,10 @@ export function createOriginal({ source, id, ai, backups = BACKUPS }) {
     }
     return null
   }
+  /** Every apply, newest first, for the Recover page. */
+  const applies = () => (fs.existsSync(folder) ? fs.readdirSync(folder).sort().reverse() : [])
+    .filter((name) => fs.existsSync(recordFile(name)))
+    .map((name) => { const { time, files, status } = JSON.parse(fs.readFileSync(recordFile(name), 'utf8')); return { time, files, status } })
   const saveRecord = (name, record) => fs.writeFileSync(recordFile(name), JSON.stringify(record, null, 2))
   const stored = (name, i, side) => {
     const file = path.join(folder, name, `${i}.${side}`)
@@ -120,6 +124,8 @@ export function createOriginal({ source, id, ai, backups = BACKUPS }) {
   }
 
   return {
+    applies,
+
     /** For the panel: what can be applied or rolled back now. */
     summary() {
       const last = lastApplied()

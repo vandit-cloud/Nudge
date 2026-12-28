@@ -133,7 +133,7 @@ Each change appears in the panel as one short line. Remove any you do not want, 
 
 ### 3. Check the result
 
-The page reloads with the real change. A type check looks for code the change may have broken elsewhere, and lists only new problems. A moving bar at the top of the panel shows that it is still going, so wait for the result before you click **Keep**. Open **Code changes** to see every line. **Keep** accepts it in the copy, and **Undo** puts the files back.
+The page reloads with the real change. A type check looks for code the change may have broken elsewhere, and lists only new problems. A moving bar at the top of the panel shows that it is still going, so wait for the result before you click **Keep**. Close any message with its cross. Open **Code changes** to see every line. **Keep** accepts it in the copy, and **Undo** puts the files back.
 
 ![The finished change with its code](docs/review.png)
 
@@ -146,6 +146,8 @@ The page reloads with the real change. A type check looks for code the change ma
 ### 5. Roll back if needed
 
 **Roll back…** restores the old files, even after a restart. It undoes one apply at a time, newest first.
+
+**Recover**, always at the bottom of the panel, lists every change applied to your real project and rolls back the newest. If a change stops your app from opening, use the recovery address that Nudge prints when it starts: it works without your app, as long as Nudge is running.
 
 Nudge never commits or pushes. When you are happy, do that yourself. If you have already pushed, rolling back changes only your local files, so commit and push again, or use `git revert`.
 

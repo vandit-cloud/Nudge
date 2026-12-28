@@ -33,9 +33,10 @@ Finish with one or two short, plain sentences saying what you changed.`
 /**
  * Sends prompts to the chosen AI, working only inside the copy. Every run is held for review:
  * keep() accepts it, undo() puts the files back. Nothing here writes to the original project.
- * claude is the command that starts Claude Code. history records each prompt and what became of it.
+ * claude is the command that starts Claude Code. quiet: how long no page must have been opened before
+ * the first type check, in milliseconds. history records each prompt and what became of it.
  */
-export function createAi(copy, { settings, claude = ['claude'], history = createHistory() }) {
+export function createAi(copy, { settings, claude = ['claude'], history = createHistory(), quiet = 8000 }) {
   // Naming the folder keeps git from ever finding a different repository further up.
   const gitBytes = (args, input) => {
     const result = spawnSync('git', [
@@ -56,6 +57,8 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
   let finished = Promise.resolve() // settles when it has really ended
   let patchFile = null
   let checking = null // the type check now running, or the last one
+  let firstCheck = null // the timer for the first type check
+  const { promise: ready, resolve: isReady } = Promise.withResolvers() // settles after the first type check
   let lastCheck = null // how many seconds the last finished type check took
   let known = null // problems the code already had, or null while that is not known
   const keptFiles = new Set()
@@ -72,9 +75,10 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     patchFile = path.join(PATCHES, `${path.basename(copy)}-${time}.patch`)
   }
 
-  function startCheck() {
+  function startCheck(options) {
+    clearTimeout(firstCheck)
     const started = Date.now()
-    checking = startTypeCheck(copy)
+    checking = startTypeCheck(copy, options)
     checking.done.then((problems) => { if (problems) lastCheck = Math.max(1, Math.round((Date.now() - started) / 1000)) })
     return checking
   }
@@ -82,8 +86,15 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
   /** Notes the problems the code has before any change, so only new ones are reported later. */
   function learnProblems() {
     known = null
-    const mine = startCheck()
-    return mine.done.then((problems) => { if (checking === mine) known = problems })
+    const mine = startCheck({ gentle: true })
+    mine.done.then((problems) => { if (checking === mine) known = problems; isReady() })
+  }
+
+  /** Opening a page is hard work for the app, so the first check waits until no more are opened. */
+  function pageOpened() {
+    if (checking || job.status !== 'idle') return
+    clearTimeout(firstCheck)
+    firstCheck = setTimeout(learnProblems, quiet).unref()
   }
 
   /** Checks a result while the user looks at it. It never holds up Keep or Undo. */
@@ -93,7 +104,8 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     mine.types = { status: 'running', started: Date.now(), last: lastCheck }
     startCheck().done.then((problems) => {
       // unsure: these may have been there before.
-      mine.types = problems ? { status: 'done', problems: newProblems(known ?? [], problems), unsure: known === null } : { status: 'none' }
+      const { started } = mine.types
+      mine.types = problems ? { status: 'done', started, problems: newProblems(known ?? [], problems), unsure: known === null } : { status: 'none', started }
       add({ types: mine.types })
     })
   }
@@ -140,6 +152,7 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
 
   function send(prompt, selectedFiles) {
     if (job.status === 'running' || job.status === 'review') throw new Error('Finish the current change first.')
+    clearTimeout(firstCheck)
     checking?.stop() // it must not read files while the AI changes them
     const { ai, model } = settings.current()
     job = { status: 'running', started: Date.now(), ai: `${ai.name}, ${ai.models.find((m) => m.id === model)?.label ?? model}` }
@@ -190,5 +203,5 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     return text.includes('\n@@') ? text.slice(text.indexOf('\n@@') + 1) : text
   }
 
-  return { get job() { return job }, send, cancel, keep, undo, kept, difference, learnProblems, stop: () => { checking?.stop(); stopping?.abort(new Error('The tool was closed.')) } }
+  return { get job() { return job }, send, cancel, keep, undo, kept, difference, pageOpened, ready, stop: () => { clearTimeout(firstCheck); checking?.stop(); stopping?.abort(new Error('The tool was closed.')) } }
 }
