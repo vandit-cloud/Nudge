@@ -31,30 +31,51 @@ function projectColours(theme, used) {
   ]
 }
 
-/** What the overlay cannot see in the page: use counts, where components are written, list entries, colours. */
-export async function projectInfo(root) {
+/** What one source file adds to the project's info. */
+function readFacts(code, file) {
+  if (file.endsWith('.css')) {
+    return { theme: [...code.matchAll(/--color-([\w-]+)\s*:\s*([^;{}]+);/g)].map(([, name, value]) => [name, value.trim()]).filter(([, value]) => value !== 'initial') }
+  }
+  const { tags, components, listText } = readSource(code, file)
+  return { colours: [...code.matchAll(COLOUR_CLASS)].map(([, name]) => name), tags: tags.map(({ name }) => name), components, listText }
+}
+
+/**
+ * What the overlay cannot see in the page: use counts, where components are written, list entries, colours.
+ * known remembers each file, so that only changed files are read again: file -> { time, size, facts }.
+ */
+export async function projectInfo(root, known = new Map()) {
   const info = { uses: {}, written: {}, listText: {} }
   const theme = new Map()
   const used = new Map()
-  for await (const full of sourceFiles(root)) {
+  const files = await Array.fromAsync(sourceFiles(root))
+  const all = await Promise.all(files.map(async (full) => {
     const file = path.relative(root, full).replaceAll('\\', '/')
     try {
-      const code = await fs.readFile(full, 'utf8')
-      if (file.endsWith('.css')) {
-        for (const [, name, value] of code.matchAll(/--color-([\w-]+)\s*:\s*([^;{}]+);/g)) if (value.trim() !== 'initial') theme.set(name, value.trim())
-        continue
-      }
-      for (const [, name] of code.matchAll(COLOUR_CLASS)) used.set(name, (used.get(name) ?? 0) + 1)
-      const { tags, components, listText } = readSource(code, file)
-      for (const { name } of tags) info.uses[name] = (info.uses[name] ?? 0) + 1
-      for (const [name, line] of Object.entries(components)) {
-        // Two components with one name: better to give no location than a wrong one.
-        info.written[name] = name in info.written ? null : `${file}:${line}`
-      }
-      if (Object.keys(listText).length) info.listText[file] = listText
+      const { mtimeMs: time, size } = await fs.stat(full)
+      const before = known.get(file)
+      if (before?.time === time && before.size === size) return [file, before]
+      return [file, { time, size, facts: readFacts(await fs.readFile(full, 'utf8'), file) }]
     } catch (error) {
       console.warn(`Could not read ${file}: ${error.message}`)
+      return null // not remembered, so it is tried again next time
     }
+  }))
+  known.clear() // forgets deleted files
+  for (const [file, entry] of all.filter(Boolean)) {
+    known.set(file, entry)
+    const { theme: colours, colours: classes, tags, components, listText } = entry.facts
+    if (colours) {
+      for (const [name, value] of colours) theme.set(name, value)
+      continue
+    }
+    for (const name of classes) used.set(name, (used.get(name) ?? 0) + 1)
+    for (const name of tags) info.uses[name] = (info.uses[name] ?? 0) + 1
+    for (const [name, line] of Object.entries(components)) {
+      // Two components with one name: better to give no location than a wrong one.
+      info.written[name] = name in info.written ? null : `${file}:${line}`
+    }
+    if (Object.keys(listText).length) info.listText[file] = listText
   }
   info.colours = projectColours(theme, used)
   return info
@@ -94,6 +115,7 @@ export async function serveOverlay(root, { ai, settings, original, history, name
   }
   const ownPagesOnly = new Set(['/original/check', '/original/confirm', '/ais/add', '/ais/remove', '/history.json', '/applies.json'])
   const key = randomBytes(16).toString('hex')
+  const known = new Map() // source files already read, see projectInfo
   const actions = {
     '/send': async (req) => {
       const { prompt, files } = await readBody(req)
@@ -137,7 +159,7 @@ export async function serveOverlay(root, { ai, settings, original, history, name
       } else if (req.method !== 'GET') res.writeHead(405).end()
       else if (url.pathname === '/overlay.js') {
         res.setHeader('Content-Type', 'text/javascript').end(overlay)
-      } else if (url.pathname === '/project.json') { ai.pageOpened(); json(await projectInfo(root)) }
+      } else if (url.pathname === '/project.json') { ai.pageOpened(); json(await projectInfo(root, known)) }
       else if (url.pathname === '/job') json(ai.job)
       else if (url.pathname === '/original') json(original.summary())
       else if (url.pathname === '/ais') json(settings.list())

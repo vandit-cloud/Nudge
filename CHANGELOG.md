@@ -24,6 +24,10 @@ Newest first. To update, stop Nudge, then run `git pull` and `npm ci` in the `to
 - Messages can be closed with a cross.
 - Boxes without a name are shown with their first words, such as `<div> with "Received by"`.
 
+**Faster**
+
+- Nudge remembers your source files and reads one again only when it changes, instead of all of them at every page load.
+
 **Fixed**
 
 - **Send to AI** right after choosing another AI or model could still use the old one.
