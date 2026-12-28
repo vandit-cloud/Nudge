@@ -133,7 +133,7 @@ Each change appears in the panel as one short line. Remove any you do not want, 
 
 ### 3. Check the result
 
-The page reloads with the real change. A type check looks for code the change may have broken elsewhere, and lists only new problems. Open **Code changes** to see every line. **Keep** accepts it in the copy, and **Undo** puts the files back.
+The page reloads with the real change. A type check looks for code the change may have broken elsewhere, and lists only new problems. A moving bar at the top of the panel shows that it is still going, so wait for the result before you click **Keep**. Open **Code changes** to see every line. **Keep** accepts it in the copy, and **Undo** puts the files back.
 
 ![The finished change with its code](docs/review.png)
 

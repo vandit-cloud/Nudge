@@ -56,6 +56,7 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
   let finished = Promise.resolve() // settles when it has really ended
   let patchFile = null
   let checking = null // the type check now running, or the last one
+  let lastCheck = null // how many seconds the last finished type check took
   let known = null // problems the code already had, or null while that is not known
   const keptFiles = new Set()
 
@@ -71,10 +72,17 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     patchFile = path.join(PATCHES, `${path.basename(copy)}-${time}.patch`)
   }
 
+  function startCheck() {
+    const started = Date.now()
+    checking = startTypeCheck(copy)
+    checking.done.then((problems) => { if (problems) lastCheck = Math.max(1, Math.round((Date.now() - started) / 1000)) })
+    return checking
+  }
+
   /** Notes the problems the code has before any change, so only new ones are reported later. */
   function learnProblems() {
     known = null
-    const mine = checking = startTypeCheck(copy)
+    const mine = startCheck()
     return mine.done.then((problems) => { if (checking === mine) known = problems })
   }
 
@@ -82,9 +90,8 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
   function checkResult() {
     const mine = job
     const add = record
-    mine.types = { status: 'running' }
-    checking = startTypeCheck(copy)
-    checking.done.then((problems) => {
+    mine.types = { status: 'running', started: Date.now(), last: lastCheck }
+    startCheck().done.then((problems) => {
       // unsure: these may have been there before.
       mine.types = problems ? { status: 'done', problems: newProblems(known ?? [], problems), unsure: known === null } : { status: 'none' }
       add({ types: mine.types })
@@ -135,7 +142,7 @@ export function createAi(copy, { settings, claude = ['claude'], history = create
     if (job.status === 'running' || job.status === 'review') throw new Error('Finish the current change first.')
     checking?.stop() // it must not read files while the AI changes them
     const { ai, model } = settings.current()
-    job = { status: 'running', ai: `${ai.name}, ${ai.models.find((m) => m.id === model)?.label ?? model}` }
+    job = { status: 'running', started: Date.now(), ai: `${ai.name}, ${ai.models.find((m) => m.id === model)?.label ?? model}` }
     record = history.add({ kind: 'sent', ai: job.ai, prompt, status: 'running' })
     stopping = new AbortController()
     const timer = setTimeout(() => stopping.abort(new Error('The AI took longer than 5 minutes, so it was stopped.')), TIME_LIMIT)

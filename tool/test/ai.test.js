@@ -65,6 +65,7 @@ test('a failed run puts the files back and keeps the change list', async () => {
 
 test('stopping puts the files back', async () => {
   await sendHeading('Wait')
+  await page.getByText('Please wait: the AI is working…').waitFor()
   while (!read('src/App.tsx').includes('Half done')) await page.waitForTimeout(50)
   await button('Stop').click()
   await page.getByText('Stopped. The files are back').waitFor()
@@ -97,6 +98,32 @@ test('code that a change breaks in another file is reported, and older problems 
   await page.screenshot({ path: fileURLToPath(new URL('../../.copies/screenshot-types.png', import.meta.url)) })
   await button('Undo').click()
   await page.getByText('Click something to change it').waitFor()
+})
+
+test('a moving bar shows that the check is still going, even when the panel is folded', async () => {
+  let hold = true // the sample is checked too fast to look at
+  await page.route(/\/job\?/, async (route) => {
+    const response = await route.fetch()
+    const job = await response.json()
+    if (hold && job.types) job.types = { status: 'running', started: Date.now() - 5000, last: 7 }
+    await route.fulfill({ response, json: job })
+  })
+  const bar = page.getByRole('progressbar')
+  assert.equal(await bar.isVisible(), false)
+  await sendHeading('Our items')
+  await page.getByText('Please wait: checking the code…').waitFor()
+  await page.getByText(/[5-9] seconds so far\. .*The last check took 7 seconds\./).waitFor()
+  assert.ok(await bar.isVisible() && await button('Keep without waiting').isVisible())
+  await page.screenshot({ path: fileURLToPath(new URL('../../.copies/screenshot-working.png', import.meta.url)) })
+  await button('Fold the panel').click()
+  assert.ok(await bar.isVisible())
+  await button('Open the panel').click()
+  hold = false
+  await page.getByText('✓ Type check: no new problems.').waitFor()
+  assert.ok(!await bar.isVisible() && await button('Keep').isVisible())
+  await button('Undo').click()
+  await page.getByText('Click something to change it').waitFor()
+  await page.unroute(/\/job\?/)
 })
 
 test('connecting an AI by key, choosing a model and sending a change', async () => {
@@ -145,7 +172,7 @@ test('keeping a result saves a patch and leaves the original alone', async () =>
   await page.getByText('Check the result').waitFor()
   assert.equal(await page.locator('#outside').isVisible(), false)
   assert.equal(await heading().textContent(), 'Our items')
-  await page.getByText('Type check: no new problems.').waitFor()
+  await page.getByText('✓ Type check: no new problems.').waitFor()
   await page.locator('#review summary').click()
   await page.screenshot({ path: fileURLToPath(new URL('../../.copies/screenshot-review.png', import.meta.url)) })
   assert.match(await page.locator('.added').first().textContent(), /Our items/)

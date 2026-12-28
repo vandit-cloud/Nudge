@@ -59,6 +59,13 @@ ui.innerHTML = `
   #modes button { padding: 3px 10px } #modes button[aria-pressed=true] { background: #fff; color: var(--nudge-ink); font-weight: 600 }
   #fold { display: grid; place-items: center; width: 28px; height: 28px } #fold:hover { background: #ffffff1f } .folded #fold svg { transform: rotate(180deg) }
   #panel header :focus-visible { outline-color: #fff }
+  /* Something is going on. Nobody knows how far it is, so the bar moves but claims no percentage. */
+  #panel > header { position: relative }
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; overflow: hidden; background: #ffffff33 }
+  #bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: #ff5c96; animation: along 1.3s ease-in-out infinite } @keyframes along { from { transform: translateX(-100%) } to { transform: translateX(290%) } }
+  @media (prefers-reduced-motion: reduce) { #bar::after { width: 100%; animation: none } }
+  #working { margin: 8px 0 12px; padding: 10px 12px; border-left: 4px solid var(--nudge-mark); border-radius: 6px; background: var(--nudge-mist) }
+  #working b { display: block; font-size: 14px; font-weight: 650 } #working small { color: var(--nudge-muted); font-size: 12px; font-variant-numeric: tabular-nums }
   .folded > :not(header) { display: none !important }
 
   #scroll { flex: 1; min-height: 0; overflow: auto; padding: 13px 14px 4px }
@@ -74,7 +81,7 @@ ui.innerHTML = `
   #list s { color: var(--nudge-muted); text-decoration: none } #list em { color: var(--nudge-mark); font-style: normal; font-weight: 600 }
   #list i { display: inline-block; width: 11px; height: 11px; margin-right: 4px; border: 1px solid #2b1a2f40; border-radius: 3px; vertical-align: -1px }
   #list button { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0 }
-  #outside, #types.bad { padding: 9px 11px; border-radius: 6px; background: #fdf0d2; color: #6b4300 } #types { color: var(--nudge-muted); white-space: pre-line }
+  #outside, #types.bad { padding: 9px 11px; border-radius: 6px; background: #fdf0d2; color: #6b4300 } #types { color: var(--nudge-muted); white-space: pre-line } #types.good { color: var(--nudge-good); font-weight: 600 }
   #review .row { margin: 12px 0 10px }
   summary { cursor: pointer }
   #diff { max-height: 210px; margin: 8px 0; padding: 8px 0; overflow: auto; border: 1px solid var(--nudge-line); border-radius: 6px }
@@ -103,9 +110,11 @@ ui.innerHTML = `
     <b>Nudge</b>
     <div id="modes"><button id="edit">Edit</button><button id="use">Use the app</button></div>
     <button id="fold" aria-label="Fold the panel" aria-expanded="true"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg></button>
+    <div id="bar" role="progressbar" aria-label="Working" hidden></div>
   </header>
   <div id="scroll">
     <div class="row"><strong id="title"></strong><button id="undo" class="plain">Undo</button></div>
+    <div id="working" hidden><b></b><small></small></div>
     <ul id="help">
       <li><b>Drag</b><span>Move it, or swap it with another</span></li>
       <li><b>Drag an edge</b><span>Resize it</span></li>
@@ -931,7 +940,7 @@ function render() {
     : changes.length ? `${changes.length} change${changes.length > 1 ? 's' : ''}` : 'Click something to change it'
   $('edit').setAttribute('aria-pressed', String(editing))
   $('use').setAttribute('aria-pressed', String(!editing))
-  $('panel').classList.toggle('busy', busy)
+  showWorking()
   $('modes').hidden = $('undo').hidden = $('copy').hidden = $('send').hidden = busy || review
   $('help').hidden = busy || review || changes.length > 0 || !editing
   $('stop').hidden = !busy
@@ -1431,14 +1440,33 @@ function showDiff(box, diff) {
   }))
 }
 
+/** The moving bar and a line about it, for anything worth waiting for. */
+function showWorking() {
+  const checking = job.status === 'review' && job.types?.status === 'running'
+  const working = checking || job.status === 'running'
+  $('panel').classList.toggle('busy', working)
+  $('bar').hidden = $('working').hidden = !working
+  $('keep').textContent = checking ? 'Keep without waiting' : 'Keep'
+  $('keep').classList.toggle('main', !checking)
+  if (!working) return
+  const { started, last } = checking ? job.types : job
+  const seconds = (n) => `${n} second${n === 1 ? '' : 's'}`
+  $('working').children[0].textContent = checking ? 'Please wait: checking the code…' : 'Please wait: the AI is working…'
+  $('working').children[1].textContent = `${seconds(Math.max(0, Math.round((Date.now() - started) / 1000)))} so far. ${!checking ? 'The page reloads when it is done.'
+    : `Looking for anything this change broke. ${last ? `The last check took ${seconds(last)}.` : 'The first check can take a minute.'}`}`
+}
+setInterval(showWorking, 1000)
+
 /** What the type check says about this result. Asks again until it is finished. */
 function showTypes() {
   const { status, problems = [], unsure } = job.types ?? { status: 'none' }
   const count = `${problems.length}${unsure ? '' : ' new'} problem${problems.length === 1 ? '' : 's'}`
+  showWorking()
   $('types').classList.toggle('bad', problems.length > 0)
-  $('types').textContent = status === 'running' ? 'Type check: looking for code this change may have broken…'
+  $('types').classList.toggle('good', status === 'done' && !problems.length)
+  $('types').textContent = status === 'running' ? '' // the bar says it
     : status === 'none' ? 'Type check: not possible for this project. Check the code yourself.'
-      : !problems.length ? 'Type check: no new problems.'
+      : !problems.length ? '✓ Type check: no new problems.'
         : [`Type check: ${count}. ${unsure ? 'Some may have been there before.' : 'This change probably broke something, so think before keeping it.'}`,
           ...problems.slice(0, 3).map(({ file, line: at, text }) => `${file}:${at} ${text.length > 70 ? `${text.slice(0, 69)}…` : text}`), ...(problems.length > 3 ? [`and ${problems.length - 3} more`] : [])].join('\n')
   if (status !== 'running') return
@@ -1447,6 +1475,7 @@ function showTypes() {
     if (job.status !== 'review' || next.status !== 'review') return
     job.types = next.types
     showTypes()
+    placePanel()
   }, 700)
 }
 
