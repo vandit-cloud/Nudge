@@ -6,7 +6,7 @@ Small visual changes often need a long prompt: which table, which column, which 
 
 Nudge works on a copy of your project. Your real files change only when you confirm the exact lines.
 
-> **Beta.** Tested on Windows 11 with Node 24 and Chrome. Read the [limits](#limits) first.
+> **Beta.** Tested on Windows 11 with Node 24 and Chrome. Read [Before you use the beta](#before-you-use-the-beta) and the [limits](#limits) first.
 >
 > **Free to use, including at work.** Selling it, changing it or sharing copies is not allowed. See [Licence](#licence).
 
@@ -25,6 +25,7 @@ Make only these changes. Leave everything else as it is.
 
 ## Contents
 
+- [Before you use the beta](#before-you-use-the-beta)
 - [Features](#features)
 - [Install](#install)
 - [Walkthrough](#walkthrough)
@@ -35,10 +36,25 @@ Make only these changes. Leave everything else as it is.
 - [Development](#development)
 - [Licence](#licence)
 
+## Before you use the beta
+
+Nudge is unfinished software made by one person. It can have bugs, and the AI can make mistakes. To stay safe:
+
+- **Commit your work first**, or make a backup. Then you can always go back, even if Nudge cannot.
+- **Use test data.** Never connect the copy to a live database or live services.
+- **Read every line** in **Code changes** before **Keep**, and again before **Apply**.
+- **Check the result** in your real project before you commit, push or deploy. For a shared page, such as a print layout, look at several records, because the change affects them all.
+- **Roll back before editing further.** Roll back works only while the files are exactly as Apply left them. After that, use Git.
+- **Try it on something small first**, not on an urgent change to a live site.
+
+Nudge comes as is, without any warranty. The [LICENSE](LICENSE) has the exact terms.
+
 ## Features
 
 - **Click to select.** Table cells select their whole column.
-- **Drag to resize**, or type an exact size.
+- **Drag to move.** Drop something on the middle of another to swap them, or near its edge to place it before or after. Table columns move inside their table.
+- **Select several** with Shift + click, then style, resize, move, hide or delete them together.
+- **Drag an edge to resize**, or type an exact size.
 - **Right-click menu** to change text, set colours and style, describe a look, hide or delete.
 - **Colours and style:** background, text and border colours, text size and weight, rounded corners and spacing. Your project's own colours come first and are sent by name.
 - **Type on the page.** Double-click a title, button or column heading. Text boxes let you change their hint, and the menu also changes their label.
@@ -99,6 +115,10 @@ If your project has a `.env` file, Nudge does **not** copy it, because it may po
 
 Click an element to select it, then drag its edge to resize it. Right-click for everything else. For a shared component, choose whether the change applies to only this one or to every place that uses it.
 
+To move something, drag it. A label says what will happen before you let go, and **Escape** cancels. Dragging a table cell inside its table moves the column; dragging it out of the table moves the whole table. The right-click menu also has **Move up**, **down**, **left** and **right**.
+
+Hold **Shift** and click to select several things, then right-click one of them.
+
 ![The right-click menu on a shared button](docs/menu.png)
 
 **Colours and style…** shows each choice on the page at once. Hover over a square to see the colour's name.
@@ -140,6 +160,9 @@ Nudge never commits or pushes. When you are happy, do that yourself. If you have
 | You want to | Do this |
 |---|---|
 | Widen a table column | Click the column and drag its right edge |
+| Swap two tables | Drag one onto the middle of the other. Or Shift + click both, right-click, then **Swap the two tables** |
+| Move a column | Drag it to its new place in the table |
+| Change several buttons at once | Shift + click each one, then right-click |
 | Remove a column | Right-click it, then **Delete column** |
 | Fix a heading or button label | Double-click it and type. **Enter** keeps it, **Escape** cancels |
 | Change a text box's hint or label | Right-click the text box, then **Hint text…** or **Label text…** |
@@ -180,6 +203,9 @@ Nudge keeps its files in its own folder: working copies in `.copies`, kept chang
 - Colours that exist only in a configuration file, such as `tailwind.config.js`, cannot be added there by the AI.
 - If your app forbids frames, Nudge offers to open its pages in a new window instead.
 - Project colours are found for Tailwind 4 only. With other set-ups, use **Another colour**.
+- Things move to a place before, after or instead of something else, not to any point on the page. Dropping something on the box next to it places it beside that box, not inside. To put it inside, use **Describe a look…** and say so.
+- Rows that come from your data cannot be reordered in the code. The AI should leave such a move out and say so.
+- While a column is being moved, rows with merged cells may look out of line in the preview. The AI is told to line them up.
 - Text made of several parts, such as `Hello {name}`, cannot be typed over. Use **Describe a look…** instead.
 - A described look has no live preview. You see it after the AI has made it.
 - Each start makes a fresh copy. Apply what you want before closing; anything else stays only as a file in `patches`.

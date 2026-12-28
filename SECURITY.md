@@ -4,7 +4,7 @@
 
 Please do not open a public issue for a security problem. On this repository's **Security** tab, choose **Report a vulnerability**. Say what you did, what happened, and which version of Nudge you used.
 
-Only the newest version is supported. Nudge is a beta made by one person, so a reply can take some days.
+Only the newest version is supported. Nudge is a beta made by one person, so a reply can take some days. Read [Before you use the beta](README.md#before-you-use-the-beta) first.
 
 ## How Nudge protects you
 

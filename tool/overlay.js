@@ -19,6 +19,10 @@ ui.innerHTML = `
   #name, #size { position: absolute; padding: 2px 7px; background: var(--nudge-mark); color: #fff; font-size: 12px; font-weight: 600; white-space: nowrap }
   #name { left: -1.5px; bottom: 100%; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; border-radius: 3px 3px 0 0 } #box.high #name { bottom: auto; top: 0; border-radius: 0 0 3px }
   #size { right: -1.5px; top: calc(100% + 5px); border-radius: 3px; background: var(--nudge-ink); font-variant-numeric: tabular-nums } #box.low #size { top: auto; bottom: 5px; right: 5px }
+  #box.many .handle, #box.moving .handle, #box.many #size, #box.moving #size { display: none }
+  .also { position: fixed; z-index: 2147483000; border: 1.5px dashed var(--nudge-mark); pointer-events: none }
+  #drop { position: fixed; z-index: 2147483001; border-radius: 2px; background: var(--nudge-mark); pointer-events: none } #drop.swap { background: #cf125926; outline: 2px solid var(--nudge-mark) }
+  #where { position: fixed; z-index: 2147483003; max-width: 320px; padding: 4px 9px; overflow: hidden; border-radius: 5px; background: var(--nudge-ink); color: #fff; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; pointer-events: none }
   .handle { position: absolute; background: #fff; border: 1.5px solid var(--nudge-mark); border-radius: 2px; pointer-events: auto; touch-action: none }
   .handle:hover { background: var(--nudge-mark) }
   #right { right: -6px; top: calc(50% - 10px); width: 10px; height: 20px; cursor: ew-resize }
@@ -90,6 +94,7 @@ ui.innerHTML = `
   #sheet iframe { flex: 1; width: 100%; border: 0; background: #fff } #blocked { margin: 0; padding: 14px 18px; border-top: 1px solid var(--nudge-line) } #blocked button { margin-left: 10px }
 </style>
 <div id="box" hidden><div id="name"></div><div id="size"></div><div id="right" class="handle"></div><div id="bottom" class="handle"></div></div>
+<div id="others"></div><div id="drop" hidden></div><div id="where" hidden></div>
 <textarea id="typing" aria-label="Text on the page" rows="1" hidden></textarea>
 <div id="menu" role="menu" hidden></div>
 <section id="panel" aria-label="Nudge">
@@ -102,7 +107,9 @@ ui.innerHTML = `
   <div id="scroll">
     <div class="row"><strong id="title"></strong><button id="undo" class="plain">Undo</button></div>
     <ul id="help">
+      <li><b>Drag</b><span>Move it, or swap it with another</span></li>
       <li><b>Drag an edge</b><span>Resize it</span></li>
+      <li><b>Shift + click</b><span>Select several</span></li>
       <li><b>Double-click</b><span>Type over its text</span></li>
       <li><b>Right-click</b><span>Colours, style, hide and delete</span></li>
     </ul>
@@ -136,8 +143,9 @@ const $ = (id) => ui.getElementById(id)
 const serverUrl = (name) => new URL(name + new URL(import.meta.url).search, import.meta.url)
 
 let editing = true
-let selected = null
-let changes = [] // { el, prop, from, to, unit, name }, and what remembers them, see "Changes that outlive the page"
+let selected = null // the one clicked last
+let picked = [] // everything selected, with Shift
+let changes = [] // { el, prop, from, to, unit, name }, or { el, prop: 'move', other, side }, and what remembers them, see "Changes that outlive the page"
 let sent = false // the changes in the list are with the AI
 let history = []
 let project = { uses: {}, written: {}, listText: {}, colours: [] } // see project-info.js
@@ -164,7 +172,10 @@ const LABELLED = '[data-ve], [data-ve-use]'
 const span = (cell) => originals.get(cell)?.colSpan ?? cell.colSpan
 const isCell = (el) => el.matches('td, th')
 const isColumn = (el) => isCell(el) && span(el) === 1
-function grid(table) {
+const shapes = new Map() // table -> its cells and <col>s before any column was moved, see "Moving"
+const grid = (table) => shapes.get(table)?.cells ?? readGrid(table)
+const colsOf = (table) => shapes.get(table)?.cols ?? [...table.querySelectorAll(':scope > colgroup > col')]
+function readGrid(table) {
   const rows = [...table.rows]
   const cells = rows.map(() => [])
   rows.forEach((row, y) => {
@@ -185,7 +196,7 @@ function columnIndex(cell) {
 const cellsAt = (table, index) => [...new Set(grid(table).map((row) => row[index]).filter(Boolean))]
 const columnCells = (cell) => cellsAt(cell.closest('table'), columnIndex(cell)).filter((c) => span(c) === 1)
 /** The <col> that sets this column's width, if the table uses them. */
-const colOf = (cell) => cell.closest('table').querySelectorAll(':scope > colgroup > col')[columnIndex(cell)]
+const colOf = (cell) => colsOf(cell.closest('table'))[columnIndex(cell)]
 
 /** A click on any normal cell means its column, represented by the column's first cell. */
 const toTarget = (el) => (el && isColumn(el) ? columnCells(el)[0] : el)
@@ -195,7 +206,19 @@ function tableName(table) {
   return quoted('Table', label ?? owners(table).find((o) => o.name !== 'Table')?.name)
 }
 
-function describe(el) {
+/** The first words inside a box, so that two boxes can be told apart. Read once, because edits change them. */
+const firstWords = new WeakMap()
+function wordsIn(el) {
+  if (!firstWords.has(el)) {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    while (walk.nextNode() && !walk.currentNode.nodeValue.trim());
+    firstWords.set(el, short(walk.currentNode.nodeValue ?? ''))
+  }
+  return firstWords.get(el)
+}
+
+/** exact: only what stays the same after a reload, for finding the element again. */
+function describe(el, exact = false) {
   if (isColumn(el)) {
     return `${tableName(el.closest('table'))} -> ${quoted(`column ${columnIndex(el) + 1}`, el.tagName === 'TH' ? originalText(el) : '')}`
   }
@@ -215,7 +238,8 @@ function describe(el) {
     }
   }
   if (/^H[1-6]$/.test(el.tagName)) return quoted('Heading', originalText(el))
-  return text ? quoted('Text', text) : `<${el.tagName.toLowerCase()}>`
+  if (text) return quoted('Text', text)
+  return `<${el.tagName.toLowerCase()}>${!exact && wordsIn(el) ? ` with "${wordsIn(el)}"` : ''}`
 }
 
 const originalText = (el) => originals.get(el)?.text ?? el.textContent
@@ -275,7 +299,8 @@ const allLabel = (group) => group.type === 'component'
 const sourceKey = (el) => `${el.tagName} ${el.dataset.ve ?? owners(el)[0]?.name ?? el.dataset.veUse}`
 const sameSource = (el) => {
   const key = sourceKey(el)
-  return [...document.querySelectorAll(el.tagName)].filter((other) => other.matches(LABELLED) && sourceKey(other) === key)
+  const same = [...document.querySelectorAll(el.tagName)].filter((other) => other.matches(LABELLED) && sourceKey(other) === key)
+  return order.size ? same.sort((a, b) => order.get(a) - order.get(b)) : same
 }
 
 /** Elements on this page that should preview a change made to el. */
@@ -343,6 +368,7 @@ function save(el) {
 }
 
 function preview() {
+  showMoves()
   for (const [el, before] of originals) {
     el.style.cssText = before.css
     if (before.colSpan) el.colSpan = before.colSpan
@@ -351,7 +377,7 @@ function preview() {
     if (before.hint !== undefined && el.placeholder !== before.hint) el.placeholder = before.hint
   }
   for (const change of changes) {
-    if (!change.el?.isConnected) continue
+    if (!change.el?.isConnected || change.prop === 'move') continue
     const { prop, to, unit } = change
     const column = isColumn(change.el)
     const targets = previewTargets(change.el).filter((t) => prop !== 'text' || !column || t.tagName === 'TH')
@@ -390,6 +416,258 @@ function preview() {
       if (removed) el.style.display = 'none'
     }
   }
+}
+
+// ---------- Moving ----------
+
+// A move is shown by really moving the element, so spacing and inherited styles are right. But React
+// expects to find its elements where it put them, and fails if they are not. So every parent involved
+// is guarded: when React is about to change it, all moves are taken back first, and shown again after.
+
+let steps = [] // what was moved, in order: { move, node, parent, next }
+let shown = [] // the moves on the page now
+let order = new Map() // element -> its position on the page before any move
+const guarded = new Set()
+const GUARDS = ['insertBefore', 'appendChild', 'removeChild', 'replaceChild']
+
+const isMove = (change) => change.prop === 'move'
+const readyMoves = () => changes.filter((c) => isMove(c) && c.el?.isConnected && c.other?.isConnected)
+const homeOf = (el) => steps.find((s) => s.node === el)?.parent ?? el.parentElement
+
+function step(move, node, parent, next) {
+  steps.push({ move, node, parent: node.parentNode, next: node.nextSibling })
+  Node.prototype.insertBefore.call(parent, node, next)
+}
+
+function takeBack() {
+  for (const parent of guarded) for (const name of GUARDS) delete parent[name]
+  guarded.clear()
+  for (const { node, parent, next } of steps.reverse()) {
+    Node.prototype.insertBefore.call(parent, node, next?.parentNode === parent ? next : null)
+  }
+  steps = []
+  shown = []
+  shapes.clear()
+  order = new Map()
+}
+
+function place(move, el, other, side) {
+  if (side !== 'swap') return step(move, el, other.parentNode, side === 'before' ? other : other.nextSibling)
+  const { parentNode, nextSibling } = el
+  if (nextSibling === other) return step(move, other, parentNode, el)
+  step(move, el, other.parentNode, other)
+  step(move, other, parentNode, nextSibling)
+}
+
+/** Moves a column in every row where that is possible without splitting a merged cell. */
+function placeColumn(move) {
+  const { el, other, side } = move
+  const table = el.closest('table')
+  const [from, to] = [columnIndex(el), columnIndex(other)]
+  const done = new Set()
+  for (const row of grid(table)) {
+    const [cell, beside] = [row[from], row[to]]
+    if (!cell || !beside || cell === beside || done.has(cell) || span(cell) > 1 || cell.parentNode !== beside.parentNode) continue
+    if (span(beside) > 1 && (side === 'swap' || row[side === 'before' ? to - 1 : to + 1] === beside)) continue
+    done.add(cell)
+    place(move, cell, beside, side)
+  }
+  const cols = colsOf(table)
+  if (cols[from] && cols[to]) place(move, cols[from], cols[to], side)
+}
+
+function showMoves() {
+  const moves = readyMoves()
+  const same = moves.length === shown.length && moves.every((m, i) => ['el', 'other', 'side'].every((key) => m[key] === shown[i][key]))
+  if (same && steps.every((s) => s.node.isConnected && s.parent.isConnected)) return
+  takeBack()
+  if (!moves.length) return
+  order = new Map([...document.querySelectorAll(LABELLED)].map((el, i) => [el, i]))
+  for (const { el } of moves) {
+    const table = isColumn(el) && el.closest('table')
+    if (table && !shapes.has(table)) shapes.set(table, { cells: readGrid(table), cols: colsOf(table) })
+  }
+  for (const move of moves) {
+    if (isColumn(move.el)) placeColumn(move)
+    else if (!move.el.contains(move.other) && !(move.side === 'swap' && move.other.contains(move.el))) place(move, move.el, move.other, move.side)
+  }
+  shown = moves
+  for (const { node, parent } of steps) guarded.add(parent).add(node.parentNode)
+  for (const parent of guarded) {
+    for (const name of GUARDS) parent[name] = (...args) => { takeBack(); return Node.prototype[name].apply(parent, args) }
+  }
+}
+
+/**
+ * People often reach a layout in several drags. This looks for a shorter list of moves that gives
+ * exactly the same layout, so the AI gets "table after box 2" and not two moves that depend on each
+ * other. A move that changes nothing disappears. Every shorter list is tried on the page and compared.
+ */
+function simplifyMoves() {
+  showMoves()
+  const goal = new Map([...guarded].map((parent) => [parent, [...parent.children]]))
+  // Each moved element's final place, as one move.
+  const direct = new Map()
+  for (const { el } of readyMoves()) {
+    const [previous, next] = [neighbour(el, 'previousElementSibling'), neighbour(el, 'nextElementSibling')]
+    if (previous || next) direct.set(el, { el, prop: 'move', other: previous ?? next, side: previous ? 'after' : 'before' })
+  }
+  const reaches = (list) => {
+    changes = list
+    showMoves()
+    return [...guarded].every((parent) => goal.has(parent))
+      && [...goal].every(([parent, children]) => parent.children.length === children.length && children.every((child, i) => parent.children[i] === child))
+  }
+  function* shorter(list) {
+    const moves = readyMoves()
+    const without = (...gone) => list.filter((c) => !gone.includes(c))
+    for (const one of moves) yield without(one)
+    for (const two of moves) {
+      for (const one of moves.slice(0, moves.indexOf(two))) {
+        yield without(one, two)
+        for (const { el } of [one, two]) if (direct.has(el)) yield [...without(one, two), direct.get(el)]
+      }
+    }
+  }
+  for (let list = changes, found = true; found;) {
+    found = [...shorter(list)].find(reaches)
+    changes = list = found ?? list
+  }
+}
+
+/** Puts these elements, in page order, beside another one. One Undo step. */
+function move(els, other, side) {
+  remember()
+  const before = changes
+  let beside = other
+  for (const el of els) {
+    changes = [...changes, { el, prop: 'move', other: beside, side }]
+    if (side === 'after') beside = el
+  }
+  simplifyMoves()
+  if (changes.length === before.length && changes.every((c, i) => c === before[i])) history.pop()
+  render()
+}
+
+const inPageOrder = (els) => [...els].sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+/** What really moves: columns inside one table, otherwise whole tables and elements, never one inside another. */
+function movable(els, table) {
+  if (els.every((el) => isColumn(el) && el.closest('table') === table)) return inPageOrder(els)
+  const whole = [...new Set(els.map((el) => (isCell(el) ? el.closest('table') : el)))]
+  return inPageOrder(whole.filter((el) => !whole.some((o) => o !== el && o.contains(el))))
+}
+const sharedTable = (els) => (els.every(isColumn) && new Set(els.map((el) => el.closest('table'))).size === 1 ? els[0].closest('table') : null)
+
+const canSee = (el) => el.matches(LABELLED) && el.getClientRects().length > 0
+function neighbour(el, direction) {
+  let next = el[direction]
+  while (next && !canSee(next)) next = next[direction]
+  return isColumn(el) ? (next && isColumn(next) ? toTarget(next) : null) : next
+}
+/** How an element and its neighbours are laid out: side by side or stacked, and whether the first comes last. */
+function layout(el) {
+  if (!el.parentElement) return { across: false, reversed: false }
+  const next = neighbour(el, 'nextElementSibling')
+  const one = next ? el : neighbour(el, 'previousElementSibling')
+  const two = next ?? el
+  if (!one) return { across: false, reversed: false }
+  const [a, b] = [one.getBoundingClientRect(), two.getBoundingClientRect()]
+  const across = isColumn(el) || Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2
+  return { across, reversed: across ? b.left < a.left : b.top < a.top }
+}
+
+/** Where a drop at this point would go: { els, other, side }, or null. */
+function dropAt(x, y) {
+  const hit = document.elementFromPoint(x, y)
+  if (!hit || hit === host) return null
+  let other = hit.closest(LABELLED)
+  if (!other) return null
+  const els = movable(picked, other.closest('table'))
+  const inside = (el) => els.some((one) => one.contains(el))
+  if (isColumn(els[0])) {
+    const cell = other.closest('td, th')
+    if (!cell || !isColumn(cell)) return null
+    other = toTarget(cell)
+    if (els.includes(other)) return null
+  } else {
+    if (inside(other)) return null
+    const holds = (el) => els.some((one) => el.contains(one))
+    const table = other.closest('table')
+    if (table && !holds(table)) other = table
+    const part = other.closest('button, a, label, select, svg')
+    if (part && !holds(part)) other = part
+    if (holds(other)) {
+      // The gap between elements: the nearest one counts.
+      const far = (el) => {
+        const { left, right, top, bottom } = el.getBoundingClientRect()
+        return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom))
+      }
+      other = [...other.children].filter((el) => canSee(el) && !inside(el)).sort((a, b) => far(a) - far(b))[0]
+    } else {
+      // Prefer a neighbour in the same place over something deep inside that neighbour.
+      for (let up = other; up; up = up.parentElement) if (up.parentElement === els[0].parentElement) other = up
+    }
+    if (!other || other.matches('thead, tbody, tfoot, tr, td, th, col, colgroup')) return null
+  }
+  const { across, reversed } = layout(other)
+  const box = rectOf(other)
+  const part = across ? (x - box.left) / box.width : (y - box.top) / box.height
+  const swap = els.length === 1 && part > 0.3 && part < 0.7 && !other.contains(els[0])
+  return { els, other, side: swap ? 'swap' : (part < 0.5) !== reversed ? 'before' : 'after', box, across, first: part < 0.5 }
+}
+
+let dragging = null // { x, y, el, started, drop, timer }
+
+function startDragging(event, el) {
+  dragging = { x: event.clientX, y: event.clientY, el }
+}
+function drag(event) {
+  if (!event.buttons) return stopDragging()
+  const { x, y, el, started } = dragging
+  if (!started) {
+    if (Math.hypot(event.clientX - x, event.clientY - y) < 6) return
+    // Dragging anything inside the selection moves the selection.
+    const held = picked.some((one) => one === toTarget(el) || (!isCell(one) && one.contains(el)))
+    if (held) { finishTyping(); $('menu').hidden = true } else select(el)
+    dragging.started = true
+    dragging.timer = setInterval(() => { scrollNearEdge(); showDrop() }, 30)
+  }
+  Object.assign(dragging, { x: event.clientX, y: event.clientY })
+  showDrop()
+}
+function scrollNearEdge() {
+  const { y, el } = dragging
+  const speed = y < 50 ? -14 : y > innerHeight - 50 ? 14 : 0
+  if (!speed) return
+  let box = el
+  while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement
+  ;(box ?? document.scrollingElement).scrollBy({ top: speed, behavior: 'instant' })
+}
+function showDrop() {
+  const { x, y } = dragging
+  const drop = dragging.drop = dropAt(x, y)
+  placeBox()
+  const names = (els) => (els.length > 1 ? `${els.length} items` : describe(els[0]))
+  $('where').hidden = false
+  $('where').textContent = !drop ? `Moving ${names(picked)}`
+    : drop.side === 'swap' ? `Swap ${names(drop.els)} with ${besideName(drop.els[0], drop.other)}` : `Move ${names(drop.els)} ${drop.side} ${besideName(drop.els[0], drop.other)}`
+  Object.assign($('where').style, { left: `${Math.max(8, Math.min(x + 14, innerWidth - $('where').offsetWidth - 8))}px`, top: `${Math.min(y + 18, innerHeight - 34)}px` })
+  $('drop').hidden = !drop
+  if (!drop) return
+  const { box, across, first, side } = drop
+  $('drop').classList.toggle('swap', side === 'swap')
+  const spot = side === 'swap' ? box
+    : across ? { left: (first ? box.left : box.left + box.width) - 2, top: box.top, width: 4, height: box.height }
+      : { left: box.left, top: (first ? box.top : box.top + box.height) - 2, width: box.width, height: 4 }
+  for (const key of ['left', 'top', 'width', 'height']) $('drop').style[key] = `${spot[key]}px`
+}
+function stopDragging(dropped = false) {
+  const { drop, timer } = dragging
+  clearInterval(timer)
+  dragging = null
+  $('drop').hidden = $('where').hidden = true
+  if (dropped && drop) move(drop.els, drop.other, drop.side)
+  else placeBox()
 }
 
 /** The unit the project already uses for this size: % only where a <col> is set in %. */
@@ -432,10 +710,21 @@ function undo() {
 
 // ---------- The prompt ----------
 
+const onPage = (change) => Boolean(change.el?.isConnected && (!isMove(change) || change.other?.isConnected))
+/** The other element's name, without repeating the table both columns are in. */
+function besideName(el, other) {
+  const table = isColumn(el) && el.closest('table') === other.closest('table') ? `${tableName(el.closest('table'))} -> ` : ''
+  return describe(other).slice(table.length)
+}
+
 /** One change in pieces: name, what, now and was. The panel shows the pieces; the prompt joins them. */
 function parts(change) {
   const { el, prop, from, to, unit, name } = change
-  if (!el?.isConnected) return change.said.parts
+  if (!onPage(change)) return change.said.parts
+  if (isMove(change)) {
+    const name = besideName(el, change.other)
+    return { name: describe(el), ...(change.side === 'swap' ? { what: 'swap places', now: `with ${name}` } : { what: 'move', now: `${change.side} ${name}` }) }
+  }
   if (STYLES[prop]) {
     const now = name ? `project colour "${name}"` : to === NONE ? 'none' : WEIGHTS[to] ?? `${to}${unit ?? ''}`
     return { name: describe(el), what: STYLES[prop].label, now, was: String(WEIGHTS[from] ?? from) }
@@ -483,15 +772,45 @@ function whereText({ el, prop }) {
   return scopes.get(el) === 'all' ? written : `${line(group.use)} (uses ${group.name}, written in ${written})`
 }
 
-/** The files named by whereText: the ones this change is expected to touch. */
-const whereFiles = (change) => whereText(change)
+/**
+ * The line to move for this element. A table that is all its component shows is moved where that
+ * component is used, not where the table is written. exact: the same, to the character.
+ * inside: the component that holds that line.
+ */
+function slot(el) {
+  if (isColumn(el)) return { text: whereText({ el }), exact: columnSource(el).written }
+  const list = owners(el)
+  const home = homeOf(el)
+  const around = home ? owners(home) : []
+  let i = 0
+  while (list[i]?.use && !around.some((o) => o.name === list[i].name && o.use === list[i].use)) i++
+  const written = line(writtenAt(el))
+  return { text: i ? `${line(list[i - 1].use)} (uses ${list[i - 1].name}, written in ${written})` : written, exact: i ? list[i - 1].use : writtenAt(el), inside: list[i]?.name }
+}
+
+/** What the prompt says about where a change is, how far it reaches, and which files it names. */
+function placeOf(change) {
+  const { el, other } = change
+  if (!isMove(change)) { const where = whereText(change); return { where, scope: scopeText(el), files: filesIn(where) } }
+  const [from, to] = [slot(el), slot(other)]
+  const where = from.text === to.text && from.exact === to.exact ? `${from.text} (this line draws both from a list, so change the order in the list)` : `${from.text}; ${besideName(el, other)} is at ${to.text}`
+  const uses = project.uses[from.inside]
+  const scope = isColumn(el) ? scopeText(el) : uses > 1 ? `all ${uses} places that use ${from.inside}, because the order is written there` : 'only here'
+  return { where, scope, files: [...new Set([...filesIn(from.text), ...filesIn(to.text)])] }
+}
+
+/** The files named in a "where" text: the ones this change is expected to touch. */
+const filesIn = (where) => where
   .split(/ \(uses [^,]*, written in | \(column list/)
   .flatMap((part) => /^(.+):\d+\)*$/.exec(part)?.[1] ?? [])
 
 function buildPrompt() {
   rememberPlace()
   const lines = changes.map(({ said }, i) => `${i + 1}. ${said.line}\n   where: ${said.where} | apply to: ${said.scope}`)
-  return `Make only these changes. Leave everything else as it is.\n\n${lines.join('\n')}\n`
+  // Also in the copied prompt, for tools that never see Nudge's own rules.
+  const leaves = changes.some(({ prop }) => prop === 'move' || prop === 'delete')
+  const after = leaves ? '\nAfter a move or delete, also remove a wrapper it left empty, and correct comments it made untrue.\n' : ''
+  return `Make only these changes. Leave everything else as it is.\n\n${lines.join('\n')}\n${after}`
 }
 
 // ---------- Changes that outlive the page ----------
@@ -509,17 +828,19 @@ const store = {
 function rememberPlace() {
   for (const change of changes) {
     const { el } = change
-    if (!el?.isConnected) continue
+    if (!onPage(change)) continue
     const said = parts(change)
-    change.said = { parts: said, line: promptLine(said), where: whereText(change), scope: scopeText(el), files: whereFiles(change) }
+    change.said = { parts: said, line: promptLine(said), ...placeOf(change) }
     change.path = location.pathname
     change.all = scopes.get(el) === 'all'
-    change.at = { tag: el.tagName, source: sourceKey(el), index: sameSource(el).indexOf(el), name: describe(el) }
+    change.at = addressOf(el)
+    if (isMove(change)) change.otherAt = addressOf(change.other)
   }
 }
+const addressOf = (el) => ({ tag: el.tagName, source: sourceKey(el), index: sameSource(el).indexOf(el), name: describe(el, true) })
 
-function findAgain({ at }) {
-  const named = [...document.querySelectorAll(at.tag)].filter((el) => el.matches(LABELLED) && describe(el) === at.name)
+function findAgain(at) {
+  const named = [...document.querySelectorAll(at.tag)].filter((el) => el.matches(LABELLED) && describe(el, true) === at.name)
   const same = named.filter((el) => sourceKey(el) === at.source)
   const exact = same.find((el) => sameSource(el).indexOf(el) === at.index)
   if (exact || same.length) return exact ?? (same.length === 1 ? same[0] : null)
@@ -534,38 +855,57 @@ function reconnect() {
   if (!projectRead) return
   let news = false
   for (const change of changes) {
-    if (change.el && !change.el.isConnected) { change.el = null; news = true }
-    if (change.el || change.path !== location.pathname) continue
-    const el = findAgain(change)
-    const ready = el && Object.keys(el).some((k) => k.startsWith('__reactFiber$'))
-    if (ready && change.seen === el) {
-      change.el = el
-      if (change.all) scopes.set(el, 'all')
-      news = true
+    for (const [key, at, seen] of [['el', 'at', 'seen'], ['other', 'otherAt', 'seenOther']]) {
+      if (!change[at]) continue
+      if (change[key] && !change[key].isConnected) { change[key] = null; news = true }
+      if (change[key] || change.path !== location.pathname) continue
+      const el = findAgain(change[at])
+      const ready = el && Object.keys(el).some((k) => k.startsWith('__reactFiber$'))
+      if (ready && change[seen] === el) {
+        change[key] = el
+        if (key === 'el' && change.all) scopes.set(el, 'all')
+        news = true
+      }
+      change[seen] = ready ? el : null
     }
-    change.seen = ready ? el : null
   }
+  // React changed something, so the moves were taken back. While the AI works, the code itself is moving.
+  if (job.status !== 'running' && !dragging && readyMoves().length !== shown.length) news = true
   if (news) render()
 }
 
 // ---------- Drawing ----------
 
+/** Where an element is on screen. A column is as tall as its table. */
+function rectOf(el) {
+  const { left, top, width, height } = el.getBoundingClientRect()
+  if (!isColumn(el)) return { left, top, width, height }
+  const table = el.closest('table').getBoundingClientRect()
+  return { left, top: table.top, width, height: table.height }
+}
+
 function placeBox() {
-  const visible = editing && selected?.isConnected && selected.getClientRects().length > 0
+  const onScreen = (el) => editing && el?.isConnected && el.getClientRects().length > 0
+  // While dragging, outline what will really move: perhaps a whole table instead of its column.
+  const outlined = dragging?.drop?.els ?? picked
+  const main = outlined.at(-1)
+  $('others').replaceChildren(...outlined.filter((el) => el !== main && onScreen(el)).map((el) => {
+    const box = make('div', { className: 'also' })
+    for (const [key, value] of Object.entries(rectOf(el))) box.style[key] = `${value}px`
+    return box
+  }))
+  const visible = onScreen(main)
   $('box').hidden = !visible
   if (!visible) return
-  let { left, top, width, height } = selected.getBoundingClientRect()
-  if (isColumn(selected)) {
-    const table = selected.closest('table').getBoundingClientRect()
-    top = table.top
-    height = table.height
-  }
+  const { left, top, width, height } = rectOf(main)
+  $('box').classList.toggle('many', outlined.length > 1)
+  $('box').classList.toggle('moving', Boolean(dragging?.started))
   Object.assign($('box').style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` })
-  $('name').textContent = describe(selected)
+  $('name').textContent = outlined.length > 1 ? `${outlined.length} selected` : describe(main)
   $('size').textContent = `${Math.round(width)} × ${Math.round(height)}`
   $('box').classList.toggle('high', top < 24)
   $('box').classList.toggle('low', top + height > innerHeight - 30)
-  $('bottom').hidden = isColumn(selected)
+  $('bottom').hidden = isColumn(main)
   placeTyping()
 }
 
@@ -589,7 +929,7 @@ function render() {
   $('undo').disabled = !history.length
   $('status').textContent = ''
   rememberPlace()
-  store.set('changes', { sent, changes: changes.map(({ el, seen, ...kept }) => kept) })
+  store.set('changes', { sent, changes: changes.map(({ el, other, seen, seenOther, ...kept }) => kept) })
   $('list').replaceChildren(...changes.map((change) => {
     const { name, what, now, was } = change.said.parts
     const chip = (colour) => {
@@ -601,7 +941,7 @@ function render() {
     if (now !== undefined) {
       step.append(' ', ...(was === undefined ? [] : [...chip(was), make('s', { textContent: was }), ' → ']), ...chip(change.to), make('em', { textContent: change.name ?? now }))
     }
-    const away = change.el?.isConnected ? '' : change.path === location.pathname ? '. Not on the page right now' : `. On ${change.path}`
+    const away = onPage(change) ? '' : change.path === location.pathname ? '. Not on the page right now' : `. On ${change.path}`
     const remove = make('button', { className: 'plain', innerHTML: CROSS, title: 'Remove', hidden: busy })
     remove.setAttribute('aria-label', 'Remove')
     remove.onclick = () => { remember(); changes = changes.filter((c) => c !== change); render() }
@@ -622,9 +962,14 @@ function placePanel() {
   panel.style.bottom = fit(bottom, panel.offsetHeight, innerHeight)
 }
 
-function select(el) {
+/** add: with Shift, adds this one to the selection, or takes it out again. */
+function select(el, add = false) {
   finishTyping()
-  selected = toTarget(el)
+  const target = toTarget(el)
+  picked = picked.filter((one) => one.isConnected)
+  if (!add) picked = target ? [target] : []
+  else if (target) picked = picked.includes(target) ? picked.filter((one) => one !== target) : [...picked, target]
+  selected = picked.at(-1) ?? null
   $('menu').hidden = true
   placeBox()
 }
@@ -673,11 +1018,12 @@ const make = (tag, props, ...inside) => {
 }
 
 /** Colours, text, border and spacing. Everything shows on the page at once; one Undo step per setting. */
-function openStyles(el) {
+function openStyles(els) {
+  const el = els.at(-1) // the form shows this one's values
   let last = null
   const set = (prop, to, name) => {
     if (last !== prop) { remember(); last = prop }
-    setChange(el, prop, to, name)
+    for (const one of els) setChange(one, prop, to, name)
   }
   const chosen = (prop) => changes.find((c) => c.el === el && c.prop === prop)
   const fields = {}
@@ -723,9 +1069,11 @@ function openStyles(el) {
     other.value = hex(getComputedStyle(el)[STYLES[part].css[0]]) ?? '#ffffff'
   }
   const pickColour = (value, name) => {
-    const bare = part === 'borderColour' && value !== NONE && !chosen('borderWidth') && !parseFloat(getComputedStyle(el).borderWidth)
+    const bare = part === 'borderColour' && value !== NONE
+      ? els.filter((one) => !changes.some((c) => c.el === one && c.prop === 'borderWidth') && !parseFloat(getComputedStyle(one).borderWidth)) : []
     set(part, value, name)
-    if (bare) { setChange(el, 'borderWidth', 1); fields.borderWidth.value = 1 } // a colour alone would not show
+    for (const one of bare) setChange(one, 'borderWidth', 1) // a colour alone would not show
+    if (bare.includes(el)) fields.borderWidth.value = 1
   }
   other.oninput = () => { pickColour(other.value); const { value } = other; showColours(); other.value = value }
   const tabs = Object.entries({ background: 'Background', textColour: 'Text', borderColour: 'Border' }).map(([id, label]) => {
@@ -805,7 +1153,34 @@ $('typing').oninput = () => {
 }
 $('typing').onblur = () => finishTyping()
 
+/** The menu for several elements: what can sensibly be done to all of them. */
+function openSharedMenu(x, y) {
+  const els = [...picked]
+  const all = (prop) => (value) => els.forEach((el) => setChange(el, prop, value))
+  const now = (prop) => () => { $('menu').hidden = true; remember(); all(prop)(true) }
+  const size = (prop, unit = 'pixels') => ask(`${prop === 'width' ? 'Width' : 'Height'} in ${unit}`, currentSize(els.at(-1), prop), 'number', all(prop))
+  const items = []
+  const [one, two, ...more] = movable(els, sharedTable(els))
+  if (two && !more.length) items.push(menuButton(one.tagName === 'TABLE' && els.some(isCell) ? 'Swap the two tables' : 'Swap places', () => { $('menu').hidden = true; move([one], two, 'swap') }))
+  const units = new Set(els.map((el) => unitOf(el, 'width')))
+  if (units.size === 1) items.push(menuButton('Width…', () => size('width', units.has('%') ? 'percent' : 'pixels')))
+  if (!els.some(isColumn)) items.push(menuButton('Height…', () => size('height')))
+  items.push(menuButton('Colours and style…', () => openStyles(els)),
+    menuButton('Describe a look…', () => ask('What should they look like?', '', 'text', all('looks'))),
+    menuButton('Hide', now('hide')), Object.assign(menuButton('Delete', now('delete')), { className: 'danger' }))
+  if (els.some(isCell)) {
+    items.push(make('hr'), menuButton('Select whole tables', () => {
+      const whole = movable(els, null)
+      select(null)
+      for (const el of whole) select(el, true)
+    }))
+  }
+  $('menu').replaceChildren(make('p', { className: 'about', textContent: `${els.length} selected` }), ...items)
+  placeMenu(x, y)
+}
+
 function openMenu(x, y) {
+  if (picked.length > 1) return openSharedMenu(x, y)
   const el = selected
   const cell = isColumn(el)
   const inUnit = unitOf(el, 'width') === '%' ? 'percent' : 'pixels'
@@ -819,8 +1194,15 @@ function openMenu(x, y) {
   }
   const label = [...el.labels ?? []].find((one) => one.matches(LABELLED) && wordsOf(one))
   if (label) items.unshift(menuButton('Label text…', () => ask('New label', wordsOf(label).text, 'text', (v) => setChange(label, 'text', v))))
-  items.push(menuButton('Colours and style…', () => openStyles(el)))
+  items.push(menuButton('Colours and style…', () => openStyles([el])))
   items.push(menuButton('Describe a look…', () => ask('What should it look like?', '', 'text', (v) => setChange(el, 'looks', v))))
+  if (cell || !isCell(el)) {
+    const { across, reversed } = layout(el)
+    for (const [direction, side, first] of [['previousElementSibling', 'before', !reversed], ['nextElementSibling', 'after', reversed]]) {
+      const other = neighbour(el, direction)
+      if (other) items.push(menuButton(`Move ${across ? (first ? 'left' : 'right') : first ? 'up' : 'down'}`, () => { $('menu').hidden = true; move([el], other, side) }))
+    }
+  }
   items.push(menuButton(cell ? 'Hide column' : 'Hide', now('hide')), Object.assign(menuButton(cell ? 'Delete column' : 'Delete', now('delete')), { className: 'danger' }))
 
   const parent = (isCell(el) ? el.closest('table') : el.parentElement?.closest(LABELLED))
@@ -854,17 +1236,39 @@ function openMenu(x, y) {
 const inOverlay = (event) => event.composedPath().includes(host)
 const labelled = (event) => event.composedPath().find((n) => n instanceof Element && n.closest(LABELLED))?.closest(LABELLED)
 
+// Before the listeners below, which stop these events.
+let justDragged = false
+window.addEventListener('pointermove', (event) => {
+  if (!dragging) return
+  event.stopImmediatePropagation()
+  drag(event)
+}, true)
+for (const type of ['pointerup', 'pointercancel']) {
+  window.addEventListener(type, () => {
+    if (!dragging) return
+    justDragged = Boolean(dragging.started)
+    stopDragging(type === 'pointerup')
+  }, true)
+}
+
 // While editing, the app must not react: selecting a Delete button must never press it.
-for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'submit', 'touchstart', 'touchend']) {
+for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'submit', 'touchstart', 'touchend', 'dragstart']) {
   window.addEventListener(type, (event) => {
     if (!editing || inOverlay(event)) return
     event.preventDefault()
     event.stopImmediatePropagation()
     const el = labelled(event)
-    if (type === 'dblclick' && el) startTyping(el)
+    if (type === 'pointerdown') {
+      justDragged = false
+      if (el && event.button === 0 && !event.shiftKey) startDragging(event, el)
+    }
+    if (type === 'dblclick' && el && !event.shiftKey) startTyping(el)
     if (type !== 'click' && type !== 'contextmenu') return
-    select(el ?? null)
-    if (el && type === 'contextmenu') openMenu(event.clientX, event.clientY)
+    if (type === 'click' && justDragged) return // the end of a drag, not a new selection
+    if (type === 'contextmenu') {
+      if (!el || !picked.includes(toTarget(el))) select(el ?? null, event.shiftKey)
+      if (el) openMenu(event.clientX, event.clientY)
+    } else if (el || !event.shiftKey) select(el ?? null, event.shiftKey)
   }, { capture: true, passive: false })
 }
 
@@ -876,10 +1280,12 @@ window.addEventListener('keydown', (event) => {
     event.stopImmediatePropagation()
     return finishTyping(event.key === 'Escape')
   }
+  if (event.key === 'Escape' && dragging?.started) { justDragged = true; return stopDragging() }
+  if (event.key === 'Escape' && picked.length > 1 && !$('menu').hidden) { $('menu').hidden = true; return }
   if (event.key === 'Escape') return select($('menu').hidden ? null : selected)
   if (inOverlay(event)) return event.stopImmediatePropagation()
   if ((event.ctrlKey || event.metaKey) && event.key === 'z') undo()
-  else if (event.key === 'Delete' && selected) { remember(); setChange(selected, 'delete', true) }
+  else if (event.key === 'Delete' && selected) { remember(); for (const el of picked) setChange(el, 'delete', true) }
   else if (event.key !== 'Enter' && event.key !== ' ') return
   event.preventDefault()
   event.stopImmediatePropagation()
@@ -1025,7 +1431,7 @@ function setJob(next) {
   if (job.status === 'review' && sent) { changes = []; history = [] }
   if (job.status !== 'running') sent = false
   // While the AI works, and while its result is checked, the page behaves normally.
-  if (job.status === 'running' || job.status === 'review') { editing = false; selected = null; $('menu').hidden = true }
+  if (job.status === 'running' || job.status === 'review') { if (dragging) stopDragging(); editing = false; selected = null; picked = []; $('menu').hidden = true }
   if (job.status === 'review') showReview()
   render()
   if (job.status === 'idle' || job.status === 'failed') $('status').textContent = job.message ?? ''

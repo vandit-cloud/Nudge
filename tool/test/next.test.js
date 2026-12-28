@@ -53,6 +53,24 @@ test('server page: wrapped table column and shared button', async () => {
   assert.match(text, /Button "Save" -> width -> 150px .*\n {3}where: app\/page\.tsx:28 \(uses Button, written in components\/button\.tsx:4\) \| apply to: only this one/)
 })
 
+test('server page: a table and a button swap, and wrapped columns move', async () => {
+  await open('/')
+  const middle = async (locator) => { const b = await locator.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] }
+  const drag = async (from, to) => {
+    await page.mouse.move(...await middle(from))
+    await page.mouse.down()
+    await page.mouse.move(...await middle(to), { steps: 5 })
+    await page.mouse.up()
+  }
+  await drag(page.locator('td', { hasText: 'Store A' }), page.locator('main button, body button', { hasText: 'Print' }).first())
+  assert.equal(await page.evaluate(() => Boolean(document.querySelector('table').compareDocumentPosition([...document.querySelectorAll('button')].find((b) => b.textContent === 'Print')) & Node.DOCUMENT_POSITION_PRECEDING)), true)
+  await drag(page.locator('td', { hasText: 'Store A' }), page.locator('td', { hasText: 'Rice' }))
+  assert.deepEqual(await page.locator('th').allTextContents(), ['Place', 'Item'])
+  const text = await prompt()
+  assert.match(text, /Table "StockList" -> swap places -> with Button "Print"\n {3}where: app\/page\.tsx:26 \(uses (StockList|Table), .*; Button "Print" is at app\/page\.tsx:27 \(uses Button/)
+  assert.match(text, /column 2 "Place" -> swap places -> with column 1 "Item"\n {3}where: app\/page\.tsx:10; column 1 "Item" is at app\/page\.tsx:9 /)
+})
+
 test('column list, merged cells and percent widths', async () => {
   await open('/print')
   await rightClick(page.locator('td', { hasText: '32' }).first())
